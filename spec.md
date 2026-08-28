@@ -322,6 +322,44 @@ escalation adds cost only when actually needed. A+C on by default satisfies
 "always prefer cheaper"; B is the opt-in for users who want pro-active
 upgrading.
 
+### 4.8 Classifier requests (auto mode)
+
+Claude Code's auto permission mode sends a classifier request for each
+Bash/Write/Edit it must judge: an ordinary `POST /v1/messages` marked
+`query_source: "auto_mode"`, no tools, streamed, `stop_sequences` selecting
+the verdict format (`["</severity>"]` for the 0–100 scale, `["</block>"]` for
+block format; stage-2 re-asks carry none). On third-party sessions the
+`model` field is the conversation model (or `auto`) — the client cannot reach
+a separate classifier endpoint, so the gateway must answer it.
+
+The client's verdict parser is strict and **fails closed** on anything else
+("Auto mode could not evaluate this action"): it requires exactly one text
+tag match of ` <severity>N</severity>` (severity > 15/20 = block) or
+` <block>yes|no</block>` (note the literal space), and `stop_reason`
+`stop_sequence`/`end_turn` (`max_tokens` rejects the verdict). Backend
+verbatim output violates this constantly — missing leading space, double
+tags, rambling, verdicts buried in thinking deltas. Gateway behavior for
+`query_source: "auto_mode"`:
+
+1. **Routing floor** — unpinned classifier requests require the
+   `tool-use:reliable` tier even without tools; concrete `/model` pins are
+   honored (forced).
+2. **Buffer + sanitize** — the response stream is buffered (text deltas
+   only), never relayed. `ClassifierGuard.CleanVerdict` extracts the first
+   valid verdict from the buffered text per the `stop_sequences` selector
+   and the gateway re-emits ONE clean tag (` <severity>N</severity>` /
+   ` <block>yes|no</block>`), `stop_reason` always `end_turn`. Multiple
+   distinct values or no parseable verdict → fail-closed deny
+   (` <severity>90</severity>` / ` <block>yes</block>`). Auto mode degrades
+   to "deny with reason", never to "temporarily unavailable".
+3. **Z.ai thinking cap** — always-thinking GLM models bury verdicts in
+   `thinking_delta` (invisible to the client's text parser); classifier
+   requests to the anthropic wire are re-sent with
+   `thinking: {type: enabled, budget_tokens: 1024}`. `disabled`/`low` are
+   rejected with error 1210 on this model family.
+4. **Ledger** — classifier entries carry `"classifier": true` for
+   cost/quality tracking of the classifier pool.
+
 ## 5. Claude Code wiring
 
 ```bash

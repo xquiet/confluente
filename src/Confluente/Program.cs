@@ -1,5 +1,7 @@
 using System.Net;
+using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using Confluente;
 using Confluente.Providers;
 using Confluente.Wire;
@@ -101,7 +103,8 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     var est = Translator.EstimateInputTokens(req);
     var pin = File.Exists(pinFile) ? File.ReadAllText(pinFile).Trim() : null;
     var effectivePin = pin ?? (cfg.Gateway.DefaultModel != "auto" ? cfg.Gateway.DefaultModel : null);
-    var routed = Router.Route(req, cfg, prices, effectivePin, est, out var diag);
+    var isClassifier = req.QuerySource == "auto_mode";
+    var routed = Router.Route(req, cfg, prices, effectivePin, est, out var diag, classifier: isClassifier);
     if (routed == null)
     {
         ctx.Response.StatusCode = 529;
@@ -116,8 +119,15 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     // Dry-run: routing decision + ledger entry, no backend call, no key needed.
     if (cfg.Gateway.DryRun)
     {
-        var text = $"dry-run: routed to {modelId} ({modelDef.Provider}) — reason {routed.Reason}, " +
-                   $"est ${routed.Cost:F6} ({routed.EstPromptTokens} prompt tokens)";
+        // Classifier requests must carry exactly one parseable verdict tag
+        // matching the stop_sequences selector — the client fails closed on
+        // anything else.
+        var text = routed.Classifier
+            ? (req.StopSequences?.Contains("</severity>") == true
+                ? $"dry-run classifier: allow ({modelId}) — <severity>10</severity>"
+                : $"dry-run classifier: allow ({modelId}) — <block>no</block>")
+            : $"dry-run: routed to {modelId} ({modelDef.Provider}) — reason {routed.Reason}, " +
+              $"est ${routed.Cost:F6} ({routed.EstPromptTokens} prompt tokens)";
         var dryOutputTokens = 1;
         if (req.Stream)
         {
@@ -143,6 +153,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             model = modelId,
             provider = modelDef.Provider,
             reason = "dry-run:" + routed.Reason,
+            classifier = routed.Classifier,
             input_tokens = routed.EstPromptTokens,
             output_tokens = dryOutputTokens,
             cost_est = routed.Cost,
@@ -167,6 +178,81 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     var finishReason = "";
     try
     {
+        if (isClassifier && req.Stream)
+        {
+            // Classifier stream: buffer the backend text, re-emit ONE clean
+            // verdict tag. The client's parser demands exactly one match and
+            // end_turn/stop_sequence — backend verbatim output (missing
+            // space, double tags, max_tokens stop) reads as "could not
+            // evaluate". CleanVerdict fails closed with a deny.
+            ctx.Response.StatusCode = (int)HttpStatusCode.OK;
+            ctx.Response.ContentType = "text/event-stream";
+            ctx.Response.Headers.CacheControl = "no-cache";
+            var sse = new SseWriter(ctx.Response.Body);
+            var acc = new StringBuilder();
+            if (provider.Wire == "anthropic")
+            {
+                // Z.ai always-thinking models default to full thinking and
+                // bury the verdict in thinking_delta (invisible to the
+                // client's text parser). enabled + small budget keeps the
+                // verdict in visible text; "disabled"/"low" are rejected
+                // with error 1210 on this model family.
+                req.Thinking = JsonSerializer.SerializeToElement(new { type = "enabled", budget_tokens = 1024 });
+                var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey);
+                var (upIn, upOut, upStop) = await native.StreamAsync(req, modelId, (n, d) =>
+                {
+                    if (n == "content_block_delta")
+                    {
+                        using var doc = JsonDocument.Parse(d);
+                        var delta = doc.RootElement.GetProperty("delta");
+                        if (delta.TryGetProperty("text", out var t))
+                            acc.Append(t.GetString());
+                    }
+                    return Task.CompletedTask;
+                }, ct);
+                inputTokens = upIn ?? inputTokens;
+                outputTokens = upOut ?? 0;
+                finishReason = upStop ?? "";
+            }
+            else
+            {
+                var chat = Translator.ToChat(req, modelId);
+                var client = new OpenAiCompatClient(http, provider.ApiBase, apiKey);
+                await client.StreamChatAsync(chat, chunk =>
+                {
+                    if (chunk.CompletionTokens is int c2) outputTokens = c2;
+                    if (chunk.FinishReason is string fr) finishReason = fr;
+                    if (chunk.TextDelta is { Length: > 0 } t) acc.Append(t);
+                    return Task.CompletedTask;
+                }, ct);
+            }
+
+            var verdict = ClassifierGuard.CleanVerdict(acc.ToString(), req);
+            var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
+            await relay.StartAsync(inputTokens, ct);
+            await relay.ChunkAsync(new StreamChunk(verdict, new(), "stop", null, null), ct);
+            // end_turn, never the backend's stop reason — max_tokens etc.
+            // would make the client reject the verdict.
+            await relay.FinishAsync("", 1, ct);
+            await sse.DisposeAsync();
+
+            ledger.Append(new
+            {
+                ts = DateTime.UtcNow.ToString("o"),
+                model = modelId,
+                provider = modelDef.Provider,
+                reason = routed.Reason,
+                classifier = true,
+                input_tokens = inputTokens,
+                output_tokens = outputTokens,
+                cost_est = routed.Cost,
+                price_tier = routed.PriceTier,
+                failovers = Array.Empty<string>(),
+                latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
+            });
+            return;
+        }
+
         if (provider.Wire == "anthropic")
         {
             // Z.ai native passthrough: the request is already Anthropic
@@ -231,6 +317,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             model = modelId,
             provider = modelDef.Provider,
             reason = routed.Reason,
+            classifier = routed.Classifier,
             input_tokens = inputTokens,
             output_tokens = outputTokens,
             cost_est = routed.Cost,

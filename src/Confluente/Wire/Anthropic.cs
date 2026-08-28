@@ -36,6 +36,11 @@ public sealed class AnthropicRequest
     public List<AnthropicTool>? Tools { get; set; }
     public JsonElement? ToolChoice { get; set; }
     public List<string>? StopSequences { get; set; }
+    // Claude Code permission classifiers (auto mode, subagent handoff review,
+    // sandbox gates) mark their requests with query_source: "auto_mode".
+    // Reliable discriminator — the model field is just the conversation model
+    // on third-party sessions.
+    public string? QuerySource { get; set; }
     public bool Stream { get; set; } = true;
     public JsonElement? Thinking { get; set; }
     public JsonElement? Metadata { get; set; }

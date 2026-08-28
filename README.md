@@ -76,26 +76,29 @@ Add a model with one line: `ccdeepgw() { _ccgw deepseek-v4-pro "$@"; }`.
 (The `ccdeepflash`/`ccdeeppro` functions in `~/.bashrc` predate the gateway
 and talk to DeepSeek's anthropic endpoint directly.)
 
-## Known issue: auto mode classifier
+## Auto mode classifier
 
-Claude Code's "auto" permission mode calls a classifier service to judge
-Bash safety; the gateway does not emulate that endpoint. Auto-mode sessions
-fail with:
+Claude Code's "auto" permission mode judges Bash safety with a classifier
+request — an ordinary `/v1/messages` call carrying `query_source: "auto_mode"`
+(third-party model sessions route it to the same gateway as the conversation).
+The gateway supports these requests natively:
 
-```
-auto is temporarily unavailable, so auto mode cannot determine the safety of Bash right now.
-```
+- **detection** — `query_source: "auto_mode"` marks the request as a classifier
+  call (ledger entries get `"classifier": true`);
+- **routing floor** — unpinned classifier requests must land on the reliable
+  tool-use tier even though they carry no tools, so a cheap speed-tier model
+  can't mangle the verdict format; a concrete `/model` pin is still honored;
+- **verdict sanitizer** — the client parses exactly one `<severity>N</severity>`
+  or `<block>yes|no</block>` text tag and fails closed on anything else
+  ("Auto mode could not evaluate this action"). The gateway buffers the
+  backend response and re-emits a single clean verdict extracted from it
+  (fail-closed deny if unparseable), instead of relaying backend text
+  verbatim — which fails on missing spaces, double tags, or `max_tokens`
+  stops. On Z.ai's always-thinking models, thinking is capped
+  (`enabled` + 1024 budget) so the verdict lands in visible text.
 
-The model then falls back to asking you to run commands manually (`!` prefix).
-
-Workaround — default to ask mode in `~/.claude/settings.json` (prompts you
-instead of calling the classifier):
-
-```json
-"permissions": { "defaultMode": "default" }
-```
-
-Read-only tools are unaffected by the classifier outage.
+No client-side workaround needed; all permission modes work through the
+gateway.
 
 ## Forcing a model
 

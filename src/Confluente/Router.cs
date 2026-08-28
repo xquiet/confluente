@@ -11,6 +11,7 @@ public sealed class RouteResult
     public double Cost { get; init; }
     public int EstPromptTokens { get; init; }
     public string PriceTier { get; init; } = "flat";
+    public bool Classifier { get; init; }
 }
 
 // Capability derivation from request STRUCTURE only (spec §4.3) — never from
@@ -64,7 +65,7 @@ public static class Capabilities
 public static class Router
 {
     public static RouteResult? Route(AnthropicRequest req, AppConfig cfg, PriceStore prices, string? pin,
-        int estPromptTokens, out string diag, DateTime? utcNow = null)
+        int estPromptTokens, out string diag, DateTime? utcNow = null, bool classifier = false)
     {
         diag = "";
         var now = utcNow ?? DateTime.UtcNow;
@@ -72,19 +73,24 @@ public static class Router
         // forced: concrete registered model in the request body (/model in Claude Code)
         var concrete = cfg.Models.FirstOrDefault(m => m.Id == req.Model);
         if (concrete != null && cfg.Providers.TryGetValue(concrete.Provider, out var cp))
-            return Make(req, concrete, cp, prices, estPromptTokens, "forced", now);
+            return Make(req, concrete, cp, prices, estPromptTokens, "forced", now, classifier);
 
         // forced: global pin (force CLI / default_model)
         if (!string.IsNullOrEmpty(pin) && pin != "auto")
         {
             var pinned = cfg.Models.FirstOrDefault(m => m.Id == pin);
             if (pinned != null && cfg.Providers.TryGetValue(pinned.Provider, out var pp))
-                return Make(req, pinned, pp, prices, estPromptTokens, "forced", now);
+                return Make(req, pinned, pp, prices, estPromptTokens, "forced", now, classifier);
             diag = $"pin '{pin}' matches no configured model";
             return null;
         }
 
         var required = Capabilities.Derive(req);
+        // Classifier requests (query_source: auto_mode) must produce a
+        // parseable verdict tag — the client fails closed on anything else.
+        // Cheap speed-tier models mangle the format; require the reliable
+        // tool-use tier when no explicit model is pinned.
+        if (classifier) required.Add("tool-use:reliable");
         var needCtx = estPromptTokens + req.MaxTokens;
         var candidates = cfg.Models
             .Where(m => m.Context >= needCtx)
@@ -123,12 +129,13 @@ public static class Router
             Reason = "cheapest",
             Cost = best.Cost,
             EstPromptTokens = estPromptTokens,
-            PriceTier = best.Tier
+            PriceTier = best.Tier,
+            Classifier = classifier
         };
     }
 
     private static RouteResult Make(AnthropicRequest req, ModelDef m, ProviderDef p, PriceStore prices,
-        int estPromptTokens, string reason, DateTime now)
+        int estPromptTokens, string reason, DateTime now, bool classifier = false)
     {
         var rate = prices.Entries.TryGetValue(m.Id, out var e)
             ? e.RateAt(now)
@@ -141,7 +148,8 @@ public static class Router
             Reason = reason,
             Cost = cost,
             EstPromptTokens = estPromptTokens,
-            PriceTier = rate.Tier
+            PriceTier = rate.Tier,
+            Classifier = classifier
         };
     }
 }
