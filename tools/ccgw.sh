@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+# Confluente — Claude Code gateway wrappers (see README "Claude Code wrappers").
+#
+# Source this from ~/.bashrc:
+#   source "$HOME/Workspace/experiments/confluente/tools/ccgw.sh"
+#
+# Each wrapper points Claude Code at the local gateway. bind/token are read
+# from the gateway's own config/gateway.yaml, so no secret is duplicated
+# here; model ids come from config/models.yaml; "auto" = two-driver routing
+# (cheapest capable model per request). Model choice is orthogonal to key
+# config — the gateway resolves the ~/.secrets key files itself.
+#
+# Run the script directly (not sourced) to print usage.
+
+# Repo root = the directory next to this script, resolved through symlinks
+# so the wrappers work from any CWD and wherever the repo is cloned.
+_CCGW_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
+_CCGW_CFG="$_CCGW_ROOT/config/gateway.yaml"
+
+_ccgw() {
+    local model="$1"; shift
+    local base token
+
+    base="$(sed -n 's/^bind:[[:space:]]*//p' "$_CCGW_CFG" | head -n1 | tr -d '\r')"
+    base="${base%/}"
+    token="$(sed -n 's/^token:[[:space:]]*//p' "$_CCGW_CFG" | head -n1 | tr -d '\r\n"')"
+
+    [[ -n "$base" && -n "$token" ]] || {
+        echo "Cannot read bind/token from: $_CCGW_CFG"
+        return 1
+    }
+    curl -fsS --max-time 1 "$base/healthz" >/dev/null 2>&1 || {
+        echo "Gateway not running at $base — start: cd $_CCGW_ROOT && ./run.sh"
+        return 1
+    }
+
+    export ANTHROPIC_BASE_URL="$base"
+    export ANTHROPIC_AUTH_TOKEN="$token"
+
+    export ANTHROPIC_MODEL="$model"
+    export ANTHROPIC_SMALL_FAST_MODEL="auto"
+    export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
+    # "auto"/glm-* are unknown names to Claude Code — don't let the client
+    # enforce its 200k assumption; the gateway's /v1/models carries the real
+    # context_window per model.
+    export CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1
+    export CLAUDE_CODE_EFFORT_LEVEL="max"
+
+    command claude "$@"
+}
+
+ccgw()       { _ccgw auto "$@"; }          # two-driver routing (cheapest capable)
+ccglm()      { _ccgw glm-5.3 "$@"; }       # Z.ai flagship
+ccglmflash() { _ccgw glm-5.3-flash "$@"; } # Z.ai flash (promo until 2026-09-09)
+cckimi()     { _ccgw kimi-k3 "$@"; }       # Kimi flagship
+
+# Add more models with one line, e.g.:
+#   ccdeepgw() { _ccgw deepseek-v4-pro "$@"; }
+
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+    echo "Confluente Claude Code wrappers — source this script from ~/.bashrc:"
+    echo "  source $HOME/Workspace/experiments/confluente/tools/ccgw.sh"
+    echo
+    echo "  ccgw        two-driver routing ('auto' — cheapest capable model)"
+    echo "  ccglm       glm-5.3       ccglmflash   glm-5.3-flash"
+    echo "  cckimi      kimi-k3"
+    echo
+    echo "  in-session model switch: /model <id>"
+fi
