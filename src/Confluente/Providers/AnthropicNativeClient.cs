@@ -1,0 +1,227 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Confluente.Wire;
+
+namespace Confluente.Providers;
+
+// ---- DTOs for the Anthropic-native passthrough (Z.ai /api/anthropic) ----
+// Only the fields we rewrite are typed; everything else round-trips via
+// JsonExtensionData, so unknown upstream fields are preserved verbatim.
+
+public sealed class NativeEnvelope
+{
+    public string Type { get; set; } = "";
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NativeMsg? Message { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NativeDelta? Delta { get; set; }
+
+    // message_delta carries usage at the top level (message_start nests it
+    // inside message).
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Usage { get; set; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
+public sealed class NativeMsg
+{
+    public string Id { get; set; } = "";
+    public string Model { get; set; } = "";
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Usage { get; set; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
+public sealed class NativeDelta
+{
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StopReason { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public JsonElement? Usage { get; set; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
+public sealed class NativeCompletion
+{
+    public string Id { get; set; } = "";
+    public string Type { get; set; } = "";
+    public string Role { get; set; } = "";
+    public string Model { get; set; } = "";
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? StopReason { get; set; }
+
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+}
+
+// Pure rewrite helpers (unit-testable without HTTP).
+public static class NativeRelay
+{
+    // Rewrites the model id so the gateway stays the model authority, and
+    // harvests real usage/stop_reason for the ledger. Unparseable data (ping,
+    // keepalives) passes through untouched.
+    public static (string Data, int? Input, int? Output, string? StopReason) RewriteEvent(
+        string evt, string data, string modelId)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            if (evt == "message_start")
+            {
+                var env = doc.RootElement.Deserialize<NativeEnvelope>(Json.Snake);
+                if (env?.Message != null)
+                {
+                    env.Message.Model = modelId;
+                    int? input = ReadInt(env.Message.Usage, "input_tokens");
+                    return (JsonSerializer.Serialize(env, Json.Snake), input, null, null);
+                }
+            }
+            else if (evt == "message_delta")
+            {
+                var env = doc.RootElement.Deserialize<NativeEnvelope>(Json.Snake);
+                if (env?.Delta != null)
+                {
+                    // Z.ai reports 0/0 in message_start; the real counts land here
+                    int? output = ReadInt(env.Usage ?? env.Delta.Usage, "output_tokens");
+                    int? input = ReadInt(env.Usage ?? env.Delta.Usage, "input_tokens");
+                    return (JsonSerializer.Serialize(env, Json.Snake), input, output, env.Delta.StopReason);
+                }
+            }
+        }
+        catch (JsonException) { }
+        return (data, null, null, null);
+    }
+
+    public static (string Json, string? StopReason, int? Input, int? Output) RewriteCompletion(
+        string body, string modelId)
+    {
+        try
+        {
+            var c = JsonSerializer.Deserialize<NativeCompletion>(body, Json.Snake);
+            if (c != null)
+            {
+                c.Model = modelId;
+                int? input = null, output = null;
+                if (c.Extra != null && c.Extra.TryGetValue("usage", out var u) && u.ValueKind == JsonValueKind.Object)
+                {
+                    input = ReadInt(u, "input_tokens");
+                    output = ReadInt(u, "output_tokens");
+                }
+                return (JsonSerializer.Serialize(c, Json.Snake), c.StopReason, input, output);
+            }
+        }
+        catch (JsonException) { }
+        return (body, null, null, null);
+    }
+
+    private static int? ReadInt(JsonElement? obj, string name) =>
+        obj is JsonElement e && e.ValueKind == JsonValueKind.Object &&
+        e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number
+            ? v.GetInt32()
+            : null;
+}
+
+// Anthropic-native client: the incoming request is already Anthropic
+// Messages format, so this leg is a passthrough — re-serialize, POST to
+// {api_base}/v1/messages, relay the upstream SSE verbatim (model id
+// rewritten), harvest real usage for the ledger.
+public sealed class AnthropicNativeClient
+{
+    private readonly HttpClient _http;
+    private readonly string _apiBase;
+    private readonly string _apiKey;
+
+    public AnthropicNativeClient(HttpClient http, string apiBase, string apiKey)
+    {
+        _http = http;
+        _apiBase = apiBase;
+        _apiKey = apiKey;
+    }
+
+    public async Task<(int? Input, int? Output, string? StopReason)> StreamAsync(
+        AnthropicRequest req, string modelId, Func<string, string, Task> onEvent, CancellationToken ct)
+    {
+        // the gateway routes under 'auto'/pins — the upstream must see the
+        // concrete registry id, not the virtual name
+        req.Model = modelId;
+        using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        request.Content = new StringContent(JsonSerializer.Serialize(req, Json.Snake), Encoding.UTF8, "application/json");
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var err = await response.Content.ReadAsStringAsync(ct);
+            throw new UpstreamException(response.StatusCode, err);
+        }
+
+        int? input = null, output = null;
+        string? stop = null;
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var reader = new StreamReader(stream);
+        string? evt = null, data = null;
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(ct);
+            if (line == null) break;
+            if (line.Length == 0)
+            {
+                if (evt != null && data != null)
+                {
+                    var r = NativeRelay.RewriteEvent(evt, data, modelId);
+                    // Z.ai reports 0 in message_start and the real counts in
+                    // message_delta — treat 0 as "not yet known".
+                    if (r.Input is int i && i > 0) input = i;
+                    if (r.Output is int o && o > 0) output = o;
+                    stop ??= r.StopReason;
+                    await onEvent(evt, r.Data);
+                }
+                evt = null;
+                data = null;
+            }
+            else if (line.StartsWith("event:", StringComparison.Ordinal)) evt = line[6..].Trim();
+            else if (line.StartsWith("data:", StringComparison.Ordinal)) data = line[5..].Trim();
+        }
+        if (evt != null && data != null) // no trailing blank line
+        {
+            var r = NativeRelay.RewriteEvent(evt, data, modelId);
+            if (r.Input is int i && i > 0) input = i;
+            if (r.Output is int o && o > 0) output = o;
+            stop ??= r.StopReason;
+            await onEvent(evt, r.Data);
+        }
+        return (input, output, stop);
+    }
+
+    public async Task<(string Json, string? StopReason, int? Input, int? Output)> CompleteAsync(
+        AnthropicRequest req, string modelId, CancellationToken ct)
+    {
+        req.Model = modelId;
+        req.Stream = false;
+        using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        request.Content = new StringContent(JsonSerializer.Serialize(req, Json.Snake), Encoding.UTF8, "application/json");
+        using var response = await _http.SendAsync(request, ct);
+        if (!response.IsSuccessStatusCode)
+        {
+            var err = await response.Content.ReadAsStringAsync(ct);
+            throw new UpstreamException(response.StatusCode, err);
+        }
+        var body = await response.Content.ReadAsStringAsync(ct);
+        var r = NativeRelay.RewriteCompletion(body, modelId);
+        return (r.Json, r.StopReason, r.Input, r.Output);
+    }
+}

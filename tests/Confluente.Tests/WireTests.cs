@@ -1,0 +1,106 @@
+using System.Text.Json;
+using Confluente;
+using Confluente.Wire;
+using Xunit;
+
+namespace Confluente.Tests;
+
+public class WireTests
+{
+    [Fact]
+    public void ChatRequest_SerializesCamelCase()
+    {
+        var req = new ChatRequest
+        {
+            Model = "deepseek-v4-flash",
+            MaxTokens = 1,
+            Messages = new() { new ChatMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } }
+        };
+        var body = JsonSerializer.Serialize(req, Json.OpenAi);
+        // DeepSeek's serde is case-sensitive: a PascalCase body is rejected
+        // with 400 "missing field `messages`" (caught live 2026-08-28).
+        Assert.Contains("\"messages\"", body);
+        Assert.Contains("\"max_tokens\"", body);
+        Assert.Contains("\"model\":\"deepseek-v4-flash\"", body);
+        Assert.DoesNotContain("\"Messages\"", body);
+    }
+
+    [Fact]
+    public void ChatRequest_ToolChoiceAndStreamOptions_UseSnakeAttributes()
+    {
+        var req = new ChatRequest { Model = "m", Stream = true, ToolChoice = "auto" };
+        var body = JsonSerializer.Serialize(req, Json.OpenAi);
+        Assert.Contains("\"tool_choice\"", body);
+        Assert.Contains("\"stream_options\":{\"include_usage\":true}", body);
+    }
+
+    [Fact]
+    public void ParseChunk_NullUsageFields_DoNotThrow()
+    {
+        // DeepSeek streams usage with null fields until the final chunk —
+        // GetInt32 on JsonValueKind.Null crashed the gateway live (2026-08-28).
+        var chunk = OpenAiWire.ParseChunk(
+            "{\"choices\":[{\"delta\":{\"content\":\"pong\"}}],\"usage\":{\"prompt_tokens\":null,\"completion_tokens\":null}}");
+        Assert.Equal("pong", chunk.TextDelta);
+        Assert.Null(chunk.PromptTokens);
+        Assert.Null(chunk.CompletionTokens);
+    }
+
+    [Fact]
+    public void Request_SystemAsArrayOfBlocks_Parses()
+    {
+        // Claude Code sends system as an ARRAY of content blocks — a string?
+        // property threw JsonException → the gateway answered 400 "malformed
+        // request" to the first real ccgw invocation (caught live 2026-08-28).
+        var json = """
+            {"model":"auto","max_tokens":16000,"stream":true,
+             "system":[{"type":"text","text":"You are Claude Code.","cache_control":{"type":"ephemeral"}}],
+             "messages":[{"role":"user","content":[{"type":"text","text":"hi"}]}],
+             "tools":[{"name":"Bash","description":"run a shell command","input_schema":{"type":"object","properties":{}}}],
+             "metadata":{"user_id":"user_1"}}
+            """;
+        var req = JsonSerializer.Deserialize<AnthropicRequest>(json, Json.Snake);
+        Assert.NotNull(req);
+        Assert.Equal(JsonValueKind.Array, req!.System!.Value.ValueKind);
+        Assert.Equal("auto", req.Model);
+        Assert.Single(req.Messages);
+    }
+
+    [Fact]
+    public void ToChat_SystemArray_JoinsBlocksIntoSystemMessage()
+    {
+        using var doc = JsonDocument.Parse("""
+            [{"type":"text","text":"part one","cache_control":{"type":"ephemeral"}},
+             {"type":"text","text":"part two"}]
+            """);
+        var req = new AnthropicRequest { System = doc.RootElement.Clone() };
+        var chat = Translator.ToChat(req, "deepseek-v4-flash");
+        var sys = Assert.Single(chat.Messages, m => m.Role == "system");
+        Assert.Contains("part one", sys.Content!.Value.GetString());
+        Assert.Contains("part two", sys.Content.Value.GetString());
+    }
+
+    [Fact]
+    public void ToChat_SystemString_StillMapsToSystemMessage()
+    {
+        using var doc = JsonDocument.Parse("\"bare string system\"");
+        var req = new AnthropicRequest { System = doc.RootElement.Clone() };
+        var chat = Translator.ToChat(req, "deepseek-v4-flash");
+        var sys = Assert.Single(chat.Messages, m => m.Role == "system");
+        Assert.Equal("bare string system", sys.Content!.Value.GetString());
+    }
+
+    [Fact]
+    public void EstimateInputTokens_CountsJoinedSystemText()
+    {
+        using var doc = JsonDocument.Parse("[{\"type\":\"text\",\"text\":\"aaaa bbbb cccc\"}]");
+        var req = new AnthropicRequest
+        {
+            System = doc.RootElement.Clone(),
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } }
+        };
+        var est = Translator.EstimateInputTokens(req);
+        // system text (14 chars) + raw message JSON — heuristic chars/4
+        Assert.InRange(est, 3, 6);
+    }
+}

@@ -1,0 +1,186 @@
+using System.Text.Json;
+using Confluente;
+using Confluente.Wire;
+using Xunit;
+
+namespace Confluente.Tests;
+
+public class RouterTests
+{
+    private static AppConfig Config() => new()
+    {
+        Models = new List<ModelDef>
+        {
+            new() { Id = "deepseek-chat", Provider = "deepseek", Context = 128000, CostIn = 0.28, CostOut = 0.42, Caps = new() { "tool-use:basic", "coding", "speed:fast" } },
+            new() { Id = "glm-5.2", Provider = "zai", Context = 1000000, CostIn = 0.50, CostOut = 2.00, Caps = new() { "tool-use:reliable", "thinking", "coding", "speed:fast" } },
+            new() { Id = "kimi-k2.5", Provider = "kimi", Context = 256000, CostIn = 0.60, CostOut = 2.50, Caps = new() { "tool-use:reliable", "coding", "speed:fast" } }
+        },
+        Providers = new()
+        {
+            ["deepseek"] = new ProviderDef { ApiBase = "https://api.deepseek.com", Wire = "openai", KeyEnv = "DEEPSEEK_API_KEY" },
+            ["zai"] = new ProviderDef { ApiBase = "https://api.z.ai/api/anthropic", Wire = "anthropic", KeyEnv = "ZAI_API_KEY" },
+            ["kimi"] = new ProviderDef { ApiBase = "https://api.moonshot.ai/v1", Wire = "openai", KeyEnv = "KIMI_API_KEY" }
+        }
+    };
+
+    private static PriceStore Prices(AppConfig cfg) => PriceStore.Load(Path.GetTempPath(), cfg.Models, 7);
+
+    private static AnthropicRequest Req(string model = "auto", int maxTokens = 64) => new()
+    {
+        Model = model,
+        MaxTokens = maxTokens,
+        Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } }
+    };
+
+    private static List<AnthropicTool> Tools(int n) => Enumerable.Range(0, n).Select(i => new AnthropicTool
+    {
+        Name = $"t{i}",
+        InputSchema = JsonDocument.Parse("{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"string\"}}}").RootElement.Clone()
+    }).ToList();
+
+    private static AnthropicTool ComplexTool() => new()
+    {
+        Name = "t",
+        InputSchema = JsonDocument.Parse(
+            "{\"type\":\"object\",\"properties\":{\"x\":{\"type\":\"object\",\"properties\":{\"y\":{\"type\":\"string\"}}}}}")
+            .RootElement.Clone()
+    };
+
+    [Fact]
+    public void NoTools_RoutesCheapestCapable()
+    {
+        var cfg = Config();
+        var r = Router.Route(Req(), cfg, Prices(cfg), null, 1000, out _);
+        Assert.NotNull(r);
+        Assert.Equal("deepseek-chat", r!.Model.Id);
+        Assert.Equal("cheapest", r.Reason);
+    }
+
+    [Fact]
+    public void ThreeTools_RequiresReliable_ExcludesBasicOnly()
+    {
+        var cfg = Config();
+        var req = Req();
+        req.Tools = Tools(3);
+        var r = Router.Route(req, cfg, Prices(cfg), null, 1000, out _);
+        Assert.NotNull(r);
+        Assert.Equal("glm-5.2", r!.Model.Id); // cheapest among reliable-tier
+    }
+
+    [Fact]
+    public void ComplexNestedSchema_RequiresReliable()
+    {
+        var cfg = Config();
+        var req = Req();
+        req.Tools = new List<AnthropicTool> { ComplexTool() };
+        var r = Router.Route(req, cfg, Prices(cfg), null, 1000, out _);
+        Assert.NotNull(r);
+        Assert.Equal("glm-5.2", r!.Model.Id);
+    }
+
+    [Fact]
+    public void ThinkingParam_OnlyRoutesToThinkingCapable()
+    {
+        var cfg = Config();
+        var req = Req();
+        req.Thinking = JsonDocument.Parse("{\"type\":\"adaptive\"}").RootElement.Clone();
+        var r = Router.Route(req, cfg, Prices(cfg), null, 1000, out _);
+        Assert.NotNull(r);
+        Assert.Equal("glm-5.2", r!.Model.Id); // only model with the thinking cap
+    }
+
+    [Fact]
+    public void ContextOverflow_ExcludesSmallContextModels()
+    {
+        var cfg = Config();
+        var r = Router.Route(Req(), cfg, Prices(cfg), null, 200_000, out _);
+        Assert.NotNull(r);
+        Assert.Equal("glm-5.2", r!.Model.Id); // deepseek (128K) doesn't fit, glm cheapest of the rest
+    }
+
+    [Fact]
+    public void ImageBlock_NoVisionModel_NoCandidate()
+    {
+        var cfg = Config();
+        var req = Req();
+        req.Messages[0].Content = JsonDocument.Parse(
+            "[{\"type\":\"image\",\"source\":{\"type\":\"base64\",\"media_type\":\"image/png\",\"data\":\"AA==\"}}]")
+            .RootElement.Clone();
+        var r = Router.Route(req, cfg, Prices(cfg), null, 1000, out var diag);
+        Assert.Null(r);
+        Assert.Contains("vision", diag);
+    }
+
+    [Fact]
+    public void ConcreteId_ForcesModel()
+    {
+        var cfg = Config();
+        var r = Router.Route(Req(model: "kimi-k2.5"), cfg, Prices(cfg), null, 1000, out _);
+        Assert.NotNull(r);
+        Assert.Equal("kimi-k2.5", r!.Model.Id);
+        Assert.Equal("forced", r.Reason);
+    }
+
+    [Fact]
+    public void Pin_ForcesModel()
+    {
+        var cfg = Config();
+        var r = Router.Route(Req(), cfg, Prices(cfg), "deepseek-chat", 1000, out _);
+        Assert.NotNull(r);
+        Assert.Equal("deepseek-chat", r!.Model.Id);
+        Assert.Equal("forced", r.Reason);
+    }
+
+    [Fact]
+    public void UnknownPin_NoCandidate()
+    {
+        var cfg = Config();
+        var r = Router.Route(Req(), cfg, Prices(cfg), "no-such-model", 1000, out var diag);
+        Assert.Null(r);
+        Assert.Contains("pin", diag);
+    }
+
+    [Fact]
+    public void PeakOffPeak_FlipsCheapest()
+    {
+        var cfg = new AppConfig
+        {
+            Models = new List<ModelDef>
+            {
+                new()
+                {
+                    Id = "ds",
+                    Provider = "deepseek",
+                    Context = 128000,
+                    Prices = new PriceDef
+                    {
+                        CostIn = 0.44,
+                        CostOut = 1.32,
+                        OffPeakIn = 0.22,
+                        OffPeakOut = 0.66,
+                        PeakWindowsUtc = new() { new PeakWindowDef { Start = 1, End = 4 } }
+                    }
+                },
+                new() { Id = "flat", Provider = "zai", Context = 128000, CostIn = 0.30, CostOut = 1.00 }
+            },
+            Providers = new()
+            {
+                ["deepseek"] = new ProviderDef { ApiBase = "https://api.deepseek.com", KeyEnv = "DEEPSEEK_API_KEY" },
+                ["zai"] = new ProviderDef { ApiBase = "https://api.z.ai/api/anthropic", KeyEnv = "ZAI_API_KEY" }
+            }
+        };
+        var prices = Prices(cfg);
+
+        // Wed 2026-08-26 12:00 UTC: off-peak → ds (0.22/0.66) beats flat (0.30/1.00)
+        var r1 = Router.Route(Req(), cfg, prices, null, 1000, out _, new DateTime(2026, 8, 26, 12, 0, 0, DateTimeKind.Utc));
+        Assert.NotNull(r1);
+        Assert.Equal("ds", r1!.Model.Id);
+        Assert.Equal("off-peak", r1.PriceTier);
+
+        // Mon 2026-08-24 02:30 UTC: peak → ds (0.44/1.32) loses to flat (0.30/1.00)
+        var r2 = Router.Route(Req(), cfg, prices, null, 1000, out _, new DateTime(2026, 8, 24, 2, 30, 0, DateTimeKind.Utc));
+        Assert.NotNull(r2);
+        Assert.Equal("flat", r2!.Model.Id);
+        Assert.Equal("flat", r2.PriceTier);
+    }
+}

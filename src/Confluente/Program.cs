@@ -1,0 +1,384 @@
+using System.Net;
+using System.Text.Json;
+using Confluente;
+using Confluente.Providers;
+using Confluente.Wire;
+
+// ---- CLI subcommands (before the server starts) ----
+
+if (args.Length > 0 && args[0] == "prices")
+{
+    // `prices update [dir]` — dir defaults to config/
+    var dir = ResolveDir(args.Length > 1 && args[1] != "update" ? args[1]
+            : args.Length > 2 ? args[2]
+            : "config");
+    await CliPrices(dir);
+    return;
+}
+
+if (args.Length > 0 && args[0] == "force")
+{
+    var dir = ResolveDir(args.Length > 2 ? args[2] : "config");
+    CliForce(dir, args.Length > 1 ? args[1] : "");
+    return;
+}
+
+// ---- server ----
+
+var configDir = ResolveDir(args.Length > 0 ? args[0] : "config");
+var cfg = ConfigLoader.Load(configDir);
+var prices = PriceStore.Load(configDir, cfg.Models, cfg.Gateway.PriceTtlDays);
+foreach (var stale in prices.StaleModels(DateTime.UtcNow))
+    Console.WriteLine($"[confluente] price for '{stale}' is stale/unverified — run: dotnet run -- prices update");
+
+var pinFile = Path.Combine(configDir, ".force");
+
+var builder = WebApplication.CreateSlimBuilder(args);
+builder.WebHost.UseUrls(cfg.Gateway.Bind);
+var app = builder.Build();
+
+// ledger_dir is a setting inside gateway.yaml: relative values resolve
+// against the config dir (not dotnet run's CWD), so `ledger` means
+// config/ledger regardless of how the gateway was launched.
+var ledgerDir = Path.IsPathRooted(cfg.Gateway.LedgerDir)
+    ? cfg.Gateway.LedgerDir
+    : Path.GetFullPath(Path.Combine(configDir, cfg.Gateway.LedgerDir));
+var ledger = new Ledger(ledgerDir);
+var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+
+app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
+
+app.MapGet("/v1/models", () =>
+{
+    // context_window from the registry lets discovery-aware clients (Claude
+    // Code with CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1) plan
+    // auto-compact against the real window instead of assuming 200k.
+    var ctxById = cfg.Models.ToDictionary(m => m.Id, m => m.Context);
+    var ids = new List<string> { "auto" };
+    ids.AddRange(ctxById.Keys);
+    var data = ids.Select(id => new Dictionary<string, object?>
+    {
+        ["type"] = "model",
+        ["id"] = id,
+        ["display_name"] = id,
+        ["created_at"] = "2026-08-15",
+        ["context_window"] = ctxById.TryGetValue(id, out var c) ? c : null
+    }).ToList();
+    return Results.Json(new { data, has_more = false, first_id = ids[0], last_id = ids[^1] });
+});
+
+app.MapPost("/v1/messages/count_tokens", async (HttpContext ctx) =>
+{
+    AnthropicRequest? req = null;
+    try { req = await ctx.Request.ReadFromJsonAsync<AnthropicRequest>(Json.Snake, ctx.RequestAborted); }
+    catch (JsonException) { }
+    var tokens = req == null ? 1 : Translator.EstimateInputTokens(req);
+    await ctx.Response.WriteAsJsonAsync(new { input_tokens = tokens }, ctx.RequestAborted);
+});
+
+app.MapPost("/v1/messages", async (HttpContext ctx) =>
+{
+    var ct = ctx.RequestAborted;
+    if (!IsAuthorized(ctx, cfg.Gateway.Token))
+    {
+        ctx.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
+        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("authentication_error", "invalid gateway token"), ct);
+        return;
+    }
+
+    AnthropicRequest req;
+    try { req = await ctx.Request.ReadFromJsonAsync<AnthropicRequest>(Json.Snake, ct) ?? throw new JsonException("empty body"); }
+    catch (JsonException ex)
+    {
+        // name the offending field (path only — no content) so new
+        // Claude Code request shapes fail loudly instead of as a bare 400
+        ctx.Response.StatusCode = (int)HttpStatusCode.BadRequest;
+        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("invalid_request_error",
+            "malformed request: " + Truncate(ex.Message, 200)), ct);
+        return;
+    }
+
+    var est = Translator.EstimateInputTokens(req);
+    var pin = File.Exists(pinFile) ? File.ReadAllText(pinFile).Trim() : null;
+    var effectivePin = pin ?? (cfg.Gateway.DefaultModel != "auto" ? cfg.Gateway.DefaultModel : null);
+    var routed = Router.Route(req, cfg, prices, effectivePin, est, out var diag);
+    if (routed == null)
+    {
+        ctx.Response.StatusCode = 529;
+        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("overloaded_error", diag), ct);
+        return;
+    }
+    var modelDef = routed.Model;
+    var modelId = modelDef.Id;
+    var provider = routed.Provider;
+    var started = DateTime.UtcNow;
+
+    // Dry-run: routing decision + ledger entry, no backend call, no key needed.
+    if (cfg.Gateway.DryRun)
+    {
+        var text = $"dry-run: routed to {modelId} ({modelDef.Provider}) — reason {routed.Reason}, " +
+                   $"est ${routed.Cost:F6} ({routed.EstPromptTokens} prompt tokens)";
+        var dryOutputTokens = 1;
+        if (req.Stream)
+        {
+            ctx.Response.StatusCode = (int)HttpStatusCode.OK;
+            ctx.Response.ContentType = "text/event-stream";
+            ctx.Response.Headers.CacheControl = "no-cache";
+            var sse = new SseWriter(ctx.Response.Body);
+            var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
+            await relay.StartAsync(routed.EstPromptTokens, ct);
+            await relay.ChunkAsync(new StreamChunk(text, new(), "stop", null, null), ct);
+            await relay.FinishAsync("stop", dryOutputTokens, ct);
+            await sse.DisposeAsync();
+        }
+        else
+        {
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync(
+                Translator.ComposeCompletionJson(new ChatMessageOut(text, null, "stop", routed.EstPromptTokens, dryOutputTokens), modelId, routed.EstPromptTokens), ct);
+        }
+        ledger.Append(new
+        {
+            ts = DateTime.UtcNow.ToString("o"),
+            model = modelId,
+            provider = modelDef.Provider,
+            reason = "dry-run:" + routed.Reason,
+            input_tokens = routed.EstPromptTokens,
+            output_tokens = dryOutputTokens,
+            cost_est = routed.Cost,
+            price_tier = routed.PriceTier,
+            failovers = Array.Empty<string>(),
+            latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
+        });
+        return;
+    }
+
+    var (apiKey, keySource) = Keys.Get(provider, modelDef, configDir);
+    if (apiKey.Length == 0)
+    {
+        ctx.Response.StatusCode = 529;
+        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("overloaded_error",
+            $"routed to '{modelId}' but no key for provider '{modelDef.Provider}' ({keySource})"), ct);
+        return;
+    }
+
+    var inputTokens = routed.EstPromptTokens;
+    var outputTokens = 0;
+    var finishReason = "";
+    try
+    {
+        if (provider.Wire == "anthropic")
+        {
+            // Z.ai native passthrough: the request is already Anthropic
+            // Messages format — re-serialize, relay upstream SSE verbatim
+            // (model id rewritten), harvest real usage for the ledger.
+            var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey);
+            if (req.Stream)
+            {
+                ctx.Response.StatusCode = (int)HttpStatusCode.OK;
+                ctx.Response.ContentType = "text/event-stream";
+                ctx.Response.Headers.CacheControl = "no-cache";
+                var sse = new SseWriter(ctx.Response.Body);
+                var (upIn, upOut, upStop) = await native.StreamAsync(req, modelId, (n, d) => sse.EventAsync(n, d, ct), ct);
+                inputTokens = upIn ?? inputTokens;
+                outputTokens = upOut ?? 0;
+                finishReason = upStop ?? "";
+                await sse.DisposeAsync();
+            }
+            else
+            {
+                var (json, stop, upIn, upOut) = await native.CompleteAsync(req, modelId, ct);
+                inputTokens = upIn ?? inputTokens;
+                outputTokens = upOut ?? 0;
+                finishReason = stop ?? "";
+                ctx.Response.ContentType = "application/json";
+                await ctx.Response.WriteAsync(json, ct);
+            }
+        }
+        else
+        {
+            var chat = Translator.ToChat(req, modelId);
+            var client = new OpenAiCompatClient(http, provider.ApiBase, apiKey);
+            if (req.Stream)
+            {
+                ctx.Response.StatusCode = (int)HttpStatusCode.OK;
+                ctx.Response.ContentType = "text/event-stream";
+                ctx.Response.Headers.CacheControl = "no-cache";
+                var sse = new SseWriter(ctx.Response.Body);
+                var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
+                await relay.StartAsync(inputTokens, ct);
+                await client.StreamChatAsync(chat, chunk =>
+                {
+                    if (chunk.CompletionTokens is int c2) outputTokens = c2;
+                    if (chunk.FinishReason is string fr) finishReason = fr;
+                    return relay.ChunkAsync(chunk, ct);
+                }, ct);
+                await relay.FinishAsync(finishReason, outputTokens, ct);
+                await sse.DisposeAsync();
+            }
+            else
+            {
+                var completion = await client.CompleteAsync(chat, ct);
+                outputTokens = completion.CompletionTokens ?? 0;
+                finishReason = completion.FinishReason ?? "";
+                ctx.Response.ContentType = "application/json";
+                await ctx.Response.WriteAsync(Translator.ComposeCompletionJson(completion, modelId, inputTokens), ct);
+            }
+        }
+        ledger.Append(new
+        {
+            ts = DateTime.UtcNow.ToString("o"),
+            model = modelId,
+            provider = modelDef.Provider,
+            reason = routed.Reason,
+            input_tokens = inputTokens,
+            output_tokens = outputTokens,
+            cost_est = routed.Cost,
+            price_tier = routed.PriceTier,
+            failovers = Array.Empty<string>(),
+            latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
+        });
+    }
+    catch (UpstreamException ex)
+    {
+        var (status, errorType) = MapUpstream(ex.Status);
+        if (!ctx.Response.HasStarted)
+        {
+            ctx.Response.StatusCode = status;
+            await ctx.Response.WriteAsJsonAsync(ErrorEnvelope(errorType, $"upstream {modelDef.Provider}: {Truncate(ex.Body, 300)}"), ct);
+        }
+        else
+        {
+            var sse = new SseWriter(ctx.Response.Body);
+            await sse.EventAsync("error", JsonSerializer.Serialize(ErrorEnvelope(errorType,
+                $"upstream {modelDef.Provider} {(int)ex.Status}: {Truncate(ex.Body, 300)}"), Json.Snake), CancellationToken.None);
+            await sse.DisposeAsync();
+        }
+    }
+});
+
+app.Run();
+
+// ---- helpers ----
+
+// `dotnet run` launches the app with CWD = project dir, which would break
+// relative config paths. Resolve against the shell's PWD (set by bash) so
+// paths mean what the user typed; fall back to the process CWD.
+static string ResolveDir(string dir)
+{
+    if (Path.IsPathRooted(dir)) return dir;
+    var pwd = Environment.GetEnvironmentVariable("PWD");
+    return Path.GetFullPath(dir, string.IsNullOrEmpty(pwd) ? Directory.GetCurrentDirectory() : pwd);
+}
+
+static async Task CliPrices(string dir)
+{
+    var cfg = ConfigLoader.Load(dir);
+    var store = PriceStore.Load(dir, cfg.Models, cfg.Gateway.PriceTtlDays);
+    var updated = new HashSet<string>();
+    try
+    {
+        using var http = new HttpClient { Timeout = TimeSpan.FromSeconds(30) };
+        var now = DateTime.UtcNow;
+
+        // provider pricing pages are the authoritative source; openrouter is the fallback
+        var fetchers = new (string Provider, string Page, Func<HttpClient, CancellationToken, Task<Dictionary<string, PriceDef>>> Fetch)[]
+        {
+            ("deepseek", "api-docs.deepseek.com/quick_start/pricing", PriceUpdater.FetchDeepSeekAsync),
+            ("zai", "docs.z.ai/guides/overview/pricing", PriceUpdater.FetchZaiAsync),
+            ("kimi", "platform.kimi.ai/docs/pricing", PriceUpdater.FetchKimiAsync)
+        };
+        foreach (var (prov, page, fetch) in fetchers)
+        {
+            try
+            {
+                var fetched = await fetch(http, CancellationToken.None);
+                foreach (var (id, p) in fetched)
+                {
+                    store.Set(id, p, $"{prov}-pricing-page", now);
+                    updated.Add(id);
+                    var line = p.OffPeakIn is double oi
+                        ? $"{id}: {oi} / {p.OffPeakOut} off-peak, {p.CostIn} / {p.CostOut} peak $/MTok"
+                        : $"{id}: {p.CostIn} / {p.CostOut} $/MTok";
+                    if (p.PromoUntil != null) line += $" (promo until {p.PromoUntil})";
+                    Console.WriteLine($"  {line} ({prov})");
+                }
+                var missed = cfg.Models.Where(m => m.Provider == prov && !fetched.ContainsKey(m.Id)).Select(m => m.Id);
+                foreach (var id in missed)
+                    Console.WriteLine($"  {id}: not found on {page} (kept previous)");
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidDataException)
+            {
+                Console.WriteLine($"  [{prov}] fetch/parse failed: {ex.Message} (kept previous)");
+            }
+        }
+
+        var needOr = cfg.Models.Where(m => !string.IsNullOrEmpty(m.OrSlug) && !updated.Contains(m.Id)).ToList();
+        if (needOr.Count > 0)
+        {
+            try
+            {
+                var or = await PriceUpdater.FetchOpenRouterAsync(http, CancellationToken.None);
+                foreach (var m in needOr)
+                {
+                    if (or.TryGetValue(m.OrSlug!, out var p))
+                    {
+                        store.Set(m.Id, new PriceDef { CostIn = p.CostIn, CostOut = p.CostOut }, "openrouter", now);
+                        updated.Add(m.Id);
+                        Console.WriteLine($"  {m.Id}: {p.CostIn} / {p.CostOut} $/MTok (openrouter)");
+                    }
+                    else Console.WriteLine($"  {m.Id}: not on OpenRouter as '{m.OrSlug}' (kept previous)");
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+            {
+                Console.WriteLine($"  openrouter cross-check failed: {ex.Message}");
+            }
+        }
+
+        // drop entries for models no longer in the registry
+        var known = cfg.Models.Select(m => m.Id).ToHashSet();
+        foreach (var stale in store.Entries.Keys.Where(id => !known.Contains(id)).ToList())
+            store.Entries.Remove(stale);
+
+        store.Save();
+        Console.WriteLine($"updated {updated.Count} price(s) → {Path.Combine(dir, "prices.json")}");
+    }
+    catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+    {
+        Console.Error.WriteLine($"price update failed: {ex.Message}");
+        Environment.ExitCode = 1;
+    }
+}
+
+static void CliForce(string dir, string model)
+{
+    var pin = Path.Combine(dir, ".force");
+    if (string.IsNullOrEmpty(model) || model == "auto")
+    {
+        if (File.Exists(pin)) File.Delete(pin);
+        Console.WriteLine("pin cleared — routing restored to two-driver 'auto'");
+        return;
+    }
+    File.WriteAllText(pin, model);
+    Console.WriteLine($"pinned to '{model}' (clear with: force auto)");
+}
+
+static bool IsAuthorized(HttpContext ctx, string token)
+{
+    var auth = ctx.Request.Headers.Authorization.ToString();
+    var key = ctx.Request.Headers["x-api-key"].ToString();
+    var sent = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? auth[7..] : key;
+    return sent == token;
+}
+
+static object ErrorEnvelope(string type, string message) => new { type = "error", error = new { type, message } };
+
+static (int Status, string Type) MapUpstream(HttpStatusCode status) => status switch
+{
+    HttpStatusCode.TooManyRequests => (429, "rate_limit_error"),
+    HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => (529, "overloaded_error"),
+    _ => (529, "overloaded_error")
+};
+
+static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "…";

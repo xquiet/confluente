@@ -1,0 +1,129 @@
+using YamlDotNet.Serialization;
+using YamlDotNet.Serialization.NamingConventions;
+
+namespace Confluente;
+
+public sealed class GatewaySettings
+{
+    public string Bind { get; set; } = "http://127.0.0.1:8787";
+    public string Token { get; set; } = "local-only-token";
+    public string DefaultModel { get; set; } = "auto";
+    public string LedgerDir { get; set; } = "ledger";
+    public bool DryRun { get; set; }
+    public int PriceTtlDays { get; set; } = 7;
+}
+
+public sealed class ProviderDef
+{
+    public string ApiBase { get; set; } = "";
+    public string Wire { get; set; } = "openai";
+    public string KeyEnv { get; set; } = "";
+    public string KeyFile { get; set; } = ""; // optional: ~/.secrets/<name>.key
+}
+
+// Hours of a peak billing window in UTC (decimal hours, wrap-aware:
+// start 1 / end 4 = 01:00–04:00; start 22 / end 2 = 22:00–02:00).
+public sealed class PeakWindowDef
+{
+    public double Start { get; set; }
+    public double End { get; set; }
+    public string Days { get; set; } = "weekdays";
+}
+
+// Full price matrix for one model. CostIn/CostOut are the DRIVER rates
+// (cache-miss input, output) at the peak rate when peak_windows_utc is set;
+// the off_peak_* fields bill outside those windows. All $/MTok.
+public sealed class PriceDef
+{
+    public double CostIn { get; set; }
+    public double CostOut { get; set; }
+    public double? CacheHitIn { get; set; }
+    public double? OffPeakIn { get; set; }
+    public double? OffPeakOut { get; set; }
+    public double? OffPeakCacheHitIn { get; set; }
+    public List<PeakWindowDef> PeakWindowsUtc { get; set; } = new();
+    public string? PromoUntil { get; set; }
+}
+
+public sealed class ModelDef
+{
+    public string Id { get; set; } = "";
+    public string Provider { get; set; } = "";
+    public int Context { get; set; } = 128000;
+    public string OrSlug { get; set; } = "";
+    // legacy flat seed; use Prices for the full matrix
+    public double CostIn { get; set; }
+    public double CostOut { get; set; }
+    public PriceDef? Prices { get; set; }
+    public List<string> Caps { get; set; } = new();
+    public string KeyFile { get; set; } = ""; // optional: overrides provider key_file
+}
+
+// Key material never lives in config files: `key_file` points at a text
+// file holding the bare key. Resolution order: model key_file → provider
+// key_file → provider key_env. `~` expands to $HOME; relative paths resolve
+// against the config dir. Files are read per request, so rotating a key is
+// just rewriting the file. A configured key_file that is missing or empty
+// fails loudly (529 naming the file) — no silent fallback.
+public static class Keys
+{
+    public static (string Key, string Source) Get(ProviderDef p, ModelDef? m, string configDir)
+    {
+        var file = !string.IsNullOrEmpty(m?.KeyFile) ? m.KeyFile : p.KeyFile;
+        if (!string.IsNullOrEmpty(file))
+        {
+            var path = ResolvePath(file, configDir);
+            string content;
+            try { content = File.ReadAllText(path).Trim(); }
+            catch (Exception) { return ("", $"key_file '{file}' unreadable"); }
+            if (content.Length == 0) return ("", $"key_file '{file}' empty");
+            return (content, $"key_file '{file}'");
+        }
+        var env = p.KeyEnv;
+        if (string.IsNullOrEmpty(env)) return ("", "no key source configured");
+        var v = Environment.GetEnvironmentVariable(env) ?? "";
+        if (v.Length == 0) return ("", $"key_env '{env}' unset");
+        return (v, $"key_env '{env}'");
+    }
+
+    public static string ResolvePath(string path, string configDir)
+    {
+        var sep = Path.DirectorySeparatorChar;
+        if (path == "~" || path.StartsWith("~" + sep, StringComparison.Ordinal))
+            path = Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile),
+                path[1..].TrimStart(sep));
+        if (!Path.IsPathRooted(path)) path = Path.Combine(configDir, path);
+        return Path.GetFullPath(path);
+    }
+}
+
+public sealed class AppConfig
+{
+    public GatewaySettings Gateway { get; set; } = new();
+    public Dictionary<string, ProviderDef> Providers { get; set; } = new();
+    public List<ModelDef> Models { get; set; } = new();
+}
+
+public static class ConfigLoader
+{
+    public static AppConfig Load(string dir)
+    {
+        var d = new DeserializerBuilder()
+            .WithNamingConvention(UnderscoredNamingConvention.Instance)
+            .Build();
+        var cfg = new AppConfig();
+        // All three files are required — fail fast instead of silently
+        // running with an empty config (wrong dir is the usual cause).
+        cfg.Gateway = Read<GatewaySettings>(d, Path.Combine(dir, "gateway.yaml"));
+        cfg.Providers = Read<Dictionary<string, ProviderDef>>(d, Path.Combine(dir, "providers.yaml"));
+        cfg.Models = Read<List<ModelDef>>(d, Path.Combine(dir, "models.yaml"));
+        return cfg;
+    }
+
+    private static T Read<T>(IDeserializer d, string path)
+    {
+        if (!File.Exists(path)) throw new FileNotFoundException($"config file not found: {path}");
+        return d.Deserialize<T>(File.ReadAllText(path));
+    }
+}

@@ -1,0 +1,145 @@
+# Confluente
+
+Local gateway between **Claude Code** and a set of LLM APIs, switching on
+exactly two drivers: **API costs** and **model capabilities** — nothing else.
+Providers (phase 1): DeepSeek, Z.ai (GLM), Kimi. Spec: [`spec.md`](spec.md).
+
+Claude Code does everything else (agent loop, tools, context management); the
+gateway only emulates the Anthropic Messages API and routes.
+
+## Requirements
+
+- .NET 8 SDK (`dotnet build` must work)
+- API keys — never in config files, never logged. Two sources:
+
+  - `key_file:` — a text file holding the bare key, conventionally under
+    `~/.secrets/` (e.g. `~/.secrets/deepseekv4flash_mga_nightfall.key`).
+    Configurable per model in `models.yaml` or per provider in
+    `providers.yaml`.
+  - `key_env:` — environment variable fallback: `DEEPSEEK_API_KEY`,
+    `ZAI_API_KEY`, `KIMI_API_KEY`.
+
+  Precedence: model `key_file` → provider `key_file` → provider `key_env`.
+  Files are read per request (rewrite the file to rotate, no restart); a
+  configured file that is missing or empty returns 529 naming the file.
+
+## Quick start
+
+```sh
+# terminal 1 — start the gateway (localhost only, default config/)
+./run.sh
+```
+
+```sh
+# terminal 2 — point Claude Code at it
+export ANTHROPIC_BASE_URL=http://127.0.0.1:8787   # no trailing slash
+export ANTHROPIC_AUTH_TOKEN=local-only-token      # AUTH_TOKEN, not API_KEY
+export ANTHROPIC_MODEL=auto
+export ANTHROPIC_SMALL_FAST_MODEL=auto            # background tasks stay cheap
+claude
+```
+
+If Claude Code doesn't see `auto` in the model list, add
+`export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`.
+
+The auth token must match `token:` in `config/gateway.yaml`.
+
+## Known issue: auto mode classifier
+
+Claude Code's "auto" permission mode calls a classifier service to judge
+Bash safety; the gateway does not emulate that endpoint. Auto-mode sessions
+fail with:
+
+```
+auto is temporarily unavailable, so auto mode cannot determine the safety of Bash right now.
+```
+
+The model then falls back to asking you to run commands manually (`!` prefix).
+
+Workaround — default to ask mode in `~/.claude/settings.json` (prompts you
+instead of calling the classifier):
+
+```json
+"permissions": { "defaultMode": "default" }
+```
+
+Read-only tools are unaffected by the classifier outage.
+
+## Forcing a model
+
+| Lever | How | Scope |
+|---|---|---|
+| `/model <id>` in Claude Code | `export ANTHROPIC_MODEL=auto` + `/model glm-5.3-flash` | session |
+| `dotnet run --project src/Confluente -- force glm-5.3-flash` | writes `.force` in config dir | global |
+| `dotnet run --project src/Confluente -- force auto` | clears the pin | — |
+| `default_model: glm-5.3-flash` in `gateway.yaml` | non-`auto` value acts as a pin | global |
+
+Forcing bypasses both drivers by design.
+
+## Routing (the two drivers)
+
+1. **Capability filter** — derived from request structure only: tools →
+   `tool-use:basic`; ≥3 tools or nested/`anyOf` schemas → `tool-use:reliable`
+   (implies basic); `thinking` param → `thinking`; image blocks → `vision`;
+   context must fit. Models are filtered by `caps:` in `models.yaml`.
+2. **Cost ranking** — cheapest remaining candidate wins:
+   `cost_in × est_prompt_tokens + cost_out × max_tokens`.
+
+Route reason, token counts, cost estimate and latency land in
+`config/ledger/*.jsonl` (or `ledger_dir:` in gateway.yaml).
+
+## Prices
+
+`config/models.yaml` prices are seeds (off-peak values + peak windows). Fetch
+the authoritative matrices:
+
+```sh
+dotnet run --project src/Confluente -- prices update
+```
+
+- Source: the provider pricing pages —
+  `api-docs.deepseek.com/quick_start/pricing`,
+  `docs.z.ai/guides/overview/pricing`,
+  `platform.kimi.ai/docs/pricing/chat-*` — with the OpenRouter public API as
+  fallback for any model still missing.
+- Time-of-day aware: DeepSeek models carry peak windows (01–04 & 06–10 UTC,
+  weekdays; off-peak = half rate). The router scores candidates at the current
+  UTC time and records `price_tier` (`flat|peak|off-peak`) in the ledger.
+- Stored in `config/prices.json`; stale (> `price_ttl_days`, default 7),
+  never-fetched, or promo-expired (`promo_until` passed, e.g.
+  glm-5.3-flash) prices trigger a startup warning.
+- Pin values manually in `config/prices.overrides.yaml` (wins over everything,
+  never flagged stale).
+
+## Dry-run
+
+Set `dry_run: true` in `gateway.yaml`: requests get the routing decision as
+the reply (model, reason, cost estimate), no backend call, no key needed.
+Useful with curl to check what `auto` picks.
+
+## Config
+
+| File | Purpose |
+|---|---|
+| `config/gateway.yaml` | bind, auth token, default model, ledger dir, dry-run, TTL |
+| `config/providers.yaml` | api_base, wire (openai / anthropic), key_file / key_env |
+| `config/models.yaml` | models: caps, context, prices (seeds), or_slug, key_file |
+| `config/prices.json` | fetched price store (generated) |
+| `config/prices.overrides.yaml` | manual price pins (optional) |
+| `config/.force` | global model pin (written by `force`) |
+
+## Tests
+
+```sh
+DOTNET_NUGET_SIGNATURE_VERIFICATION=false dotnet test
+```
+
+Golden fixtures translate canned DeepSeek streams to exact Anthropic event
+sequences; router and price-store behavior are unit-tested.
+
+## Build notes (source-built SDKs)
+
+`run.sh` sets `DOTNET_NUGET_SIGNATURE_VERIFICATION=false` (the SDK has no
+working CA trust store for NuGet signatures; versions are pinned, HTTPS
+integrity remains) and `<UseAppHost>false</UseAppHost>` in the csproj skips
+the apphost pack whose distro RID the SDK cannot resolve. See spec §9.6.

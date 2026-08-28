@@ -1,0 +1,6 @@
+bind: http://127.0.0.1:8787
+token: local-only-token
+default_model: auto
+ledger_dir: ledger
+dry_run: false
+price_ttl_days: 7

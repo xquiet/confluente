@@ -1,0 +1,155 @@
+{
+  "version": 1,
+  "entries": {
+    "deepseek-v4-flash": {
+      "cost_in": 0.44,
+      "cost_out": 1.32,
+      "cache_hit_in": 0.014,
+      "off_peak_in": 0.22,
+      "off_peak_out": 0.66,
+      "off_peak_cache_hit_in": 0.007,
+      "peak_windows_utc": [
+        {
+          "start": 1,
+          "end": 4,
+          "days": "weekdays"
+        },
+        {
+          "start": 6,
+          "end": 10,
+          "days": "weekdays"
+        }
+      ],
+      "currency": "USD",
+      "source": "deepseek-pricing-page",
+      "fetched_at": "2026-08-28T08:24:02.2444488Z",
+      "promo_until": null
+    },
+    "deepseek-v4-flash-vision-exp": {
+      "cost_in": 0.44,
+      "cost_out": 1.32,
+      "cache_hit_in": 0.014,
+      "off_peak_in": 0.22,
+      "off_peak_out": 0.66,
+      "off_peak_cache_hit_in": 0.007,
+      "peak_windows_utc": [
+        {
+          "start": 1,
+          "end": 4,
+          "days": "weekdays"
+        },
+        {
+          "start": 6,
+          "end": 10,
+          "days": "weekdays"
+        }
+      ],
+      "currency": "USD",
+      "source": "deepseek-pricing-page",
+      "fetched_at": "2026-08-28T08:24:02.2444488Z",
+      "promo_until": null
+    },
+    "deepseek-v4-pro": {
+      "cost_in": 1.32,
+      "cost_out": 3.96,
+      "cache_hit_in": 0.044,
+      "off_peak_in": 0.66,
+      "off_peak_out": 1.98,
+      "off_peak_cache_hit_in": 0.022,
+      "peak_windows_utc": [
+        {
+          "start": 1,
+          "end": 4,
+          "days": "weekdays"
+        },
+        {
+          "start": 6,
+          "end": 10,
+          "days": "weekdays"
+        }
+      ],
+      "currency": "USD",
+      "source": "deepseek-pricing-page",
+      "fetched_at": "2026-08-28T08:24:02.2444488Z",
+      "promo_until": null
+    },
+    "glm-4.6v": {
+      "cost_in": 0.3,
+      "cost_out": 0.9,
+      "cache_hit_in": 0.05,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-08-28T08:24:02.2444488Z",
+      "promo_until": null
+    },
+    "glm-5.3": {
+      "cost_in": 1.4,
+      "cost_out": 4.4,
+      "cache_hit_in": 0.26,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-08-28T08:24:02.2444488Z",
+      "promo_until": null
+    },
+    "glm-5.3-flash": {
+      "cost_in": 0.075,
+      "cost_out": 0.25,
+      "cache_hit_in": 0.015,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-08-28T08:24:02.2444488Z",
+      "promo_until": "2026-09-09"
+    },
+    "kimi-k2.6": {
+      "cost_in": 0.95,
+      "cost_out": 4,
+      "cache_hit_in": 0.16,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "kimi-pricing-page",
+      "fetched_at": "2026-08-28T08:24:02.2444488Z",
+      "promo_until": null
+    },
+    "kimi-k2.7-code": {
+      "cost_in": 0.95,
+      "cost_out": 4,
+      "cache_hit_in": 0.19,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "kimi-pricing-page",
+      "fetched_at": "2026-08-28T08:24:02.2444488Z",
+      "promo_until": null
+    },
+    "kimi-k3": {
+      "cost_in": 3,
+      "cost_out": 15,
+      "cache_hit_in": 0.3,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "kimi-pricing-page",
+      "fetched_at": "2026-08-28T08:24:02.2444488Z",
+      "promo_until": null
+    }
+  }
+}

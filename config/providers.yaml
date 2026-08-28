@@ -1,0 +1,35 @@
+# Keys: key_env (fallback) or key_file pointing at a text file holding the
+# bare key. Precedence: model key_file (in models.yaml) > provider key_file
+# > provider key_env. A configured key_file that is missing/empty fails
+# loudly (529). `~` expands to $HOME.
+#
+# api_base convention: for wire: openai the client appends
+# /v1/chat/completions, so the base must NOT include the /v1 suffix
+# (e.g. https://api.deepseek.com, not .../v1). The zai anthropic leg
+# appends /v1/messages, so its base includes /api/anthropic.
+deepseek:
+  api_base: https://api.deepseek.com
+  wire: openai
+  key_env: DEEPSEEK_API_KEY
+  # key_file: ~/.secrets/deepseek.key   # alternative to key_env
+
+zai:
+  api_base: https://api.z.ai/api/anthropic
+  wire: anthropic
+  key_env: ZAI_API_KEY
+  key_file: ~/.secrets/glm_mga.key
+
+kimi:
+  api_base: https://api.moonshot.ai
+  wire: openai
+  key_env: KIMI_API_KEY
+  key_file: ~/.secrets/kimi_mga.key
+
+# OpenRouter — fourth leg (same OpenAI-compat client). Prices come from its
+# public /api/v1/models (no key) via `prices update`; models are registered
+# in models.yaml with provider: openrouter and their slug as or_slug.
+openrouter:
+  api_base: https://openrouter.ai/api
+  wire: openai
+  key_env: OPENROUTER_API_KEY
+  # key_file: ~/.secrets/openrouter.key   # alternative to key_env

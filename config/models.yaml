@@ -1,0 +1,116 @@
+# Model registry (phase 1). Prices are seeds ($/MTok, cache-miss input /
+# output) — `dotnet run -- prices update` refreshes them from the provider
+# pricing pages into prices.json:
+#   deepseek: https://api-docs.deepseek.com/quick_start/pricing/
+#   zai:      https://docs.z.ai/guides/overview/pricing
+#   kimi:     https://platform.kimi.ai/docs/pricing/chat
+# peak_windows_utc = hours billed at the peak rate; all other hours
+# (weekends included) bill at off-peak. Caps are placeholders until
+# fixture-tested against the real APIs (spec §4.2).
+
+- id: deepseek-v4-flash
+  provider: deepseek
+  key_file: ~/.secrets/deepseekv4flash_mga_nightfall.key
+  context: 1000000
+  caps: [tool-use:basic, thinking, coding, speed:fast]
+  prices:
+    cost_in: 0.44          # peak cache-miss input
+    cost_out: 1.32         # peak output
+    cache_hit_in: 0.014
+    off_peak_in: 0.22
+    off_peak_out: 0.66
+    off_peak_cache_hit_in: 0.007
+    peak_windows_utc:
+      - { start: 1, end: 4, days: weekdays }
+      - { start: 6, end: 10, days: weekdays }
+
+- id: deepseek-v4-pro
+  provider: deepseek
+  key_file: ~/.secrets/deepseekv4pro_mga_nightfall.key
+  context: 1000000
+  caps: [tool-use:reliable, thinking, coding]
+  prices:
+    cost_in: 1.32
+    cost_out: 3.96
+    cache_hit_in: 0.044
+    off_peak_in: 0.66
+    off_peak_out: 1.98
+    off_peak_cache_hit_in: 0.022
+    peak_windows_utc:
+      - { start: 1, end: 4, days: weekdays }
+      - { start: 6, end: 10, days: weekdays }
+
+- id: deepseek-v4-flash-vision-exp
+  provider: deepseek
+  key_file: ~/.secrets/deepseekv4flash_mga_nightfall.key
+  context: 1000000
+  caps: [tool-use:basic, vision, thinking, coding, speed:fast]
+  prices:
+    cost_in: 0.44
+    cost_out: 1.32
+    cache_hit_in: 0.014
+    off_peak_in: 0.22
+    off_peak_out: 0.66
+    off_peak_cache_hit_in: 0.007
+    peak_windows_utc:
+      - { start: 1, end: 4, days: weekdays }
+      - { start: 6, end: 10, days: weekdays }
+
+# Z.ai — flat pricing, no time windows.
+- id: glm-5.3
+  provider: zai
+  context: 1000000
+  caps: [tool-use:reliable, thinking, coding]
+  prices:
+    cost_in: 1.40
+    cost_out: 4.40
+    cache_hit_in: 0.26
+
+- id: glm-5.3-flash
+  provider: zai
+  context: 1000000
+  caps: [tool-use:reliable, vision, thinking, coding, speed:fast]
+  prices:
+    # 50% promo until 2026-09-09 (UTC+8); standard 0.15 / 0.50 re-applies after
+    cost_in: 0.075
+    cost_out: 0.25
+    cache_hit_in: 0.015
+    promo_until: 2026-09-09
+
+- id: glm-4.6v
+  provider: zai
+  context: 128000
+  caps: [tool-use:basic, vision, thinking]
+  prices:
+    cost_in: 0.30
+    cost_out: 0.90
+    cache_hit_in: 0.05
+
+# Kimi — flat pricing. kimi-k2.7-code-highspeed (1.90 / 8.00) deliberately
+# not registered: speed is not a driver.
+- id: kimi-k2.7-code
+  provider: kimi
+  context: 256000
+  caps: [tool-use:reliable, vision, thinking, coding]
+  prices:
+    cost_in: 0.95
+    cost_out: 4.00
+    cache_hit_in: 0.19
+
+- id: kimi-k3
+  provider: kimi
+  context: 1000000
+  caps: [tool-use:reliable, thinking, coding]
+  prices:
+    cost_in: 3.00
+    cost_out: 15.00
+    cache_hit_in: 0.30
+
+- id: kimi-k2.6
+  provider: kimi
+  context: 256000
+  caps: [tool-use:basic, vision, thinking]
+  prices:
+    cost_in: 0.95
+    cost_out: 4.00
+    cache_hit_in: 0.16
