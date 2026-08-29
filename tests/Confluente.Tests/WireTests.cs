@@ -47,6 +47,31 @@ public class WireTests
     }
 
     [Fact]
+    public void Request_StreamAbsent_IsNull_AndSerializesWithoutStream()
+    {
+        // Classifier calls use the SDK's NON-streaming create(): no stream
+        // field, JSON message expected. Defaulting Stream to true made the
+        // gateway answer SSE to those and killed auto mode ("Classifier
+        // unavailable - blocking for safety"). Absent must mean null (==
+        // non-streaming) and must not serialize to upstream as null.
+        var json = """
+            {"model":"auto","max_tokens":64,
+             "system":[{"type":"text","text":"classify"}],
+             "messages":[{"role":"user","content":"cmd"}],
+             "query_source":"auto_mode"}
+            """;
+        var req = JsonSerializer.Deserialize<AnthropicRequest>(json, Json.Snake);
+        Assert.NotNull(req);
+        Assert.Null(req!.Stream);
+        var body = JsonSerializer.Serialize(req, Json.Snake);
+        Assert.DoesNotContain("\"stream\"", body);
+
+        var streamed = JsonSerializer.Deserialize<AnthropicRequest>(
+            "{\"model\":\"auto\",\"stream\":true}", Json.Snake);
+        Assert.True(streamed!.Stream);
+    }
+
+    [Fact]
     public void Request_SystemAsArrayOfBlocks_Parses()
     {
         // Claude Code sends system as an ARRAY of content blocks — a string?

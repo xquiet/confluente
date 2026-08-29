@@ -13,7 +13,7 @@ public static class Translator
         {
             Model = model,
             MaxTokens = r.MaxTokens,
-            Stream = r.Stream,
+            Stream = r.Stream == true,
             Stop = r.StopSequences
         };
         var msgs = new List<ChatMessage>();
@@ -137,6 +137,32 @@ public static class Translator
         "length" => "max_tokens",
         _ => "end_turn"
     };
+
+    // ---- non-streaming anthropic-wire completion → visible text ----
+
+    // Concatenates the text blocks of a non-streaming Messages response
+    // (thinking blocks excluded — invisible to the client's verdict parser).
+    public static string ExtractCompletionText(string json)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            var sb = new System.Text.StringBuilder();
+            if (doc.RootElement.TryGetProperty("content", out var content)
+                && content.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var b in content.EnumerateArray())
+                    if (b.TryGetProperty("type", out var t) && t.GetString() == "text"
+                        && b.TryGetProperty("text", out var txt) && txt.ValueKind == JsonValueKind.String)
+                        sb.Append(txt.GetString());
+            }
+            return sb.ToString();
+        }
+        catch (JsonException)
+        {
+            return "";
+        }
+    }
 
     // ---- non-streaming completion → Anthropic message JSON ----
 

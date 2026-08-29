@@ -129,7 +129,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             : $"dry-run: routed to {modelId} ({modelDef.Provider}) — reason {routed.Reason}, " +
               $"est ${routed.Cost:F6} ({routed.EstPromptTokens} prompt tokens)";
         var dryOutputTokens = 1;
-        if (req.Stream)
+        if (req.Stream == true)
         {
             ctx.Response.StatusCode = (int)HttpStatusCode.OK;
             ctx.Response.ContentType = "text/event-stream";
@@ -178,63 +178,91 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     var finishReason = "";
     try
     {
-        if (isClassifier && req.Stream)
+        if (isClassifier)
         {
-            // Classifier stream: buffer the backend text, re-emit ONE clean
-            // verdict tag. The client's parser demands exactly one match and
-            // end_turn/stop_sequence — backend verbatim output (missing
-            // space, double tags, max_tokens stop) reads as "could not
-            // evaluate". CleanVerdict fails closed with a deny.
-            ctx.Response.StatusCode = (int)HttpStatusCode.OK;
-            ctx.Response.ContentType = "text/event-stream";
-            ctx.Response.Headers.CacheControl = "no-cache";
-            var sse = new SseWriter(ctx.Response.Body);
+            // Classifier request (query_source: auto_mode) — unified path for
+            // both wires and both response modes. The response must honor the
+            // request's stream flag (the client's classifier calls are
+            // NON-streaming — see Wire/Anthropic.cs), and the verdict must be
+            // exactly one clean tag: backend text is buffered and re-emitted
+            // via CleanVerdict, which fails closed with a deny.
+            ClassifierGuard.PrepareClassifierRequest(req, modelDef, provider.Wire);
             var acc = new StringBuilder();
             if (provider.Wire == "anthropic")
             {
-                // Z.ai always-thinking models default to full thinking and
-                // bury the verdict in thinking_delta (invisible to the
-                // client's text parser). enabled + small budget keeps the
-                // verdict in visible text; "disabled"/"low" are rejected
-                // with error 1210 on this model family.
-                req.Thinking = JsonSerializer.SerializeToElement(new { type = "enabled", budget_tokens = 1024 });
                 var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey);
-                var (upIn, upOut, upStop) = await native.StreamAsync(req, modelId, (n, d) =>
+                if (req.Stream == true)
                 {
-                    if (n == "content_block_delta")
+                    var (upIn, upOut, upStop) = await native.StreamAsync(req, modelId, (n, d) =>
                     {
-                        using var doc = JsonDocument.Parse(d);
-                        var delta = doc.RootElement.GetProperty("delta");
-                        if (delta.TryGetProperty("text", out var t))
-                            acc.Append(t.GetString());
-                    }
-                    return Task.CompletedTask;
-                }, ct);
-                inputTokens = upIn ?? inputTokens;
-                outputTokens = upOut ?? 0;
-                finishReason = upStop ?? "";
+                        if (n == "content_block_delta")
+                        {
+                            using var doc = JsonDocument.Parse(d);
+                            var delta = doc.RootElement.GetProperty("delta");
+                            if (delta.TryGetProperty("text", out var t))
+                                acc.Append(t.GetString());
+                        }
+                        return Task.CompletedTask;
+                    }, ct);
+                    inputTokens = upIn ?? inputTokens;
+                    outputTokens = upOut ?? 0;
+                    finishReason = upStop ?? "";
+                }
+                else
+                {
+                    var (json, stop, upIn, upOut) = await native.CompleteAsync(req, modelId, ct);
+                    inputTokens = upIn ?? inputTokens;
+                    outputTokens = upOut ?? 0;
+                    finishReason = stop ?? "";
+                    acc.Append(Translator.ExtractCompletionText(json));
+                }
             }
             else
             {
                 var chat = Translator.ToChat(req, modelId);
                 var client = new OpenAiCompatClient(http, provider.ApiBase, apiKey);
-                await client.StreamChatAsync(chat, chunk =>
+                if (req.Stream == true)
                 {
-                    if (chunk.CompletionTokens is int c2) outputTokens = c2;
-                    if (chunk.FinishReason is string fr) finishReason = fr;
-                    if (chunk.TextDelta is { Length: > 0 } t) acc.Append(t);
-                    return Task.CompletedTask;
-                }, ct);
+                    await client.StreamChatAsync(chat, chunk =>
+                    {
+                        if (chunk.CompletionTokens is int c2) outputTokens = c2;
+                        if (chunk.FinishReason is string fr) finishReason = fr;
+                        if (chunk.TextDelta is { Length: > 0 } t) acc.Append(t);
+                        return Task.CompletedTask;
+                    }, ct);
+                }
+                else
+                {
+                    var completion = await client.CompleteAsync(chat, ct);
+                    outputTokens = completion.CompletionTokens ?? 0;
+                    finishReason = completion.FinishReason ?? "";
+                    if (completion.Content is { Length: > 0 } c) acc.Append(c);
+                }
             }
 
             var verdict = ClassifierGuard.CleanVerdict(acc.ToString(), req);
-            var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
-            await relay.StartAsync(inputTokens, ct);
-            await relay.ChunkAsync(new StreamChunk(verdict, new(), "stop", null, null), ct);
-            // end_turn, never the backend's stop reason — max_tokens etc.
-            // would make the client reject the verdict.
-            await relay.FinishAsync("", 1, ct);
-            await sse.DisposeAsync();
+            var replyOutputTokens = Math.Max(1, outputTokens);
+            if (req.Stream == true)
+            {
+                ctx.Response.StatusCode = (int)HttpStatusCode.OK;
+                ctx.Response.ContentType = "text/event-stream";
+                ctx.Response.Headers.CacheControl = "no-cache";
+                var sse = new SseWriter(ctx.Response.Body);
+                var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
+                await relay.StartAsync(inputTokens, ct);
+                await relay.ChunkAsync(new StreamChunk(verdict, new(), "stop", null, null), ct);
+                // end_turn, never the backend's stop reason — max_tokens etc.
+                // would make the client reject the verdict.
+                await relay.FinishAsync("", replyOutputTokens, ct);
+                await sse.DisposeAsync();
+            }
+            else
+            {
+                ctx.Response.ContentType = "application/json";
+                await ctx.Response.WriteAsync(Translator.ComposeCompletionJson(
+                    new ChatMessageOut(verdict, null, "end_turn", inputTokens, replyOutputTokens),
+                    modelId, inputTokens), ct);
+            }
 
             ledger.Append(new
             {
@@ -259,7 +287,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             // Messages format — re-serialize, relay upstream SSE verbatim
             // (model id rewritten), harvest real usage for the ledger.
             var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey);
-            if (req.Stream)
+            if (req.Stream == true)
             {
                 ctx.Response.StatusCode = (int)HttpStatusCode.OK;
                 ctx.Response.ContentType = "text/event-stream";
@@ -285,7 +313,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         {
             var chat = Translator.ToChat(req, modelId);
             var client = new OpenAiCompatClient(http, provider.ApiBase, apiKey);
-            if (req.Stream)
+            if (req.Stream == true)
             {
                 ctx.Response.StatusCode = (int)HttpStatusCode.OK;
                 ctx.Response.ContentType = "text/event-stream";

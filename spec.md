@@ -342,37 +342,49 @@ upgrading.
 
 Claude Code's auto permission mode sends a classifier request for each
 Bash/Write/Edit it must judge: an ordinary `POST /v1/messages` marked
-`query_source: "auto_mode"`, no tools, streamed, `stop_sequences` selecting
-the verdict format (`["</severity>"]` for the 0–100 scale, `["</block>"]` for
-block format; stage-2 re-asks carry none). On third-party sessions the
-`model` field is the conversation model (or `auto`) — the client cannot reach
-a separate classifier endpoint, so the gateway must answer it.
+`query_source: "auto_mode"`, no tools. **Classifier calls use the SDK's
+NON-streaming `create()` — the request carries no `stream` field and the
+client parses a JSON message**, so `AnthropicRequest.Stream` is nullable and
+absent means non-streaming (a `= true` default answered SSE to a JSON client
+and auto mode died with "Classifier unavailable - blocking for safety").
+Stage 1 carries `stop_sequences: ["</block>"]` and a tiny `max_tokens` (64);
+stage-2 re-asks carry neither (`max_tokens` 8192). On third-party sessions
+the `model` field is the conversation model (or `auto`) — the client cannot
+reach a separate classifier endpoint, so the gateway must answer it.
 
 The client's verdict parser is strict and **fails closed** on anything else
-("Auto mode could not evaluate this action"): it requires exactly one text
-tag match of ` <severity>N</severity>` (severity > 15/20 = block) or
-` <block>yes|no</block>` (note the literal space), and `stop_reason`
-`stop_sequence`/`end_turn` (`max_tokens` rejects the verdict). Backend
-verbatim output violates this constantly — missing leading space, double
-tags, rambling, verdicts buried in thinking deltas. Gateway behavior for
-`query_source: "auto_mode"`:
+("Auto mode could not evaluate this action"). On third-party sessions it
+parses BOTH stages with the block parser: exactly one distinct
+`<block>yes|no</block>` match in the visible text (thinking sections
+stripped), severity tags never consulted; unparseable output retries then
+blocks. (First-party severity-scale sites would select `["</severity>"]` in
+stage 1 — unreachable through the gateway, but kept working.) Backend
+verbatim output violates this constantly — missing closing tags
+(`<block>no`), double tags, rambling, verdicts buried in thinking blocks.
+Gateway behavior for `query_source: "auto_mode"`:
 
 1. **Routing floor** — unpinned classifier requests require the
    `tool-use:reliable` tier even without tools; concrete `/model` pins are
    honored (forced).
-2. **Buffer + sanitize** — the response stream is buffered (text deltas
-   only), never relayed. `ClassifierGuard.CleanVerdict` extracts the first
-   valid verdict from the buffered text per the `stop_sequences` selector
-   and the gateway re-emits ONE clean tag (` <severity>N</severity>` /
-   ` <block>yes|no</block>`), `stop_reason` always `end_turn`. Multiple
+2. **Buffer + sanitize, both response modes** — the backend text is
+   buffered (visible text only), never relayed. `ClassifierGuard.CleanVerdict`
+   extracts the verdict from the buffered text per the `stop_sequences`
+   selector and the gateway re-emits ONE clean tag (` <severity>N</severity>`
+   / ` <block>yes|no</block>`), `stop_reason` always `end_turn`. Multiple
    distinct values or no parseable verdict → fail-closed deny
-   (` <severity>90</severity>` / ` <block>yes</block>`). Auto mode degrades
-   to "deny with reason", never to "temporarily unavailable".
-3. **Z.ai thinking cap** — always-thinking GLM models bury verdicts in
-   `thinking_delta` (invisible to the client's text parser); classifier
-   requests to the anthropic wire are re-sent with
-   `thinking: {type: enabled, budget_tokens: 1024}`. `disabled`/`low` are
-   rejected with error 1210 on this model family.
+   (` <severity>90</severity>` / ` <block>yes</block>`). The response
+   mirrors the request: SSE when `stream: true`, a JSON message otherwise.
+   Auto mode degrades to "deny with reason", never to "temporarily
+   unavailable".
+3. **Per-model thinking policy** (`thinking` in models.yaml, verified live
+   against the endpoints) — `always_on` (Z.ai GLM 5.x: `thinking:disabled`
+   → 400 error 1210) and `requires_on` (Kimi K2.7/K2.6: → 400) get
+   `thinking: {type: enabled, budget_tokens: 1024}` on classifier requests
+   (an explicit client budget is respected), and `max_tokens` is raised
+   above the budget so stage 1's 64 doesn't end the stream mid-think —
+   always-on models think no matter what. `flexible` models (qwen, kimi-k3,
+   deepseek — verified accepting `disabled`) pass through untouched; the
+   openai wire doesn't map thinking.
 4. **Ledger** — classifier entries carry `"classifier": true` for
    cost/quality tracking of the classifier pool.
 

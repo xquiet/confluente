@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 
 namespace Confluente.Wire;
 
@@ -41,7 +42,13 @@ public sealed class AnthropicRequest
     // Reliable discriminator — the model field is just the conversation model
     // on third-party sessions.
     public string? QuerySource { get; set; }
-    public bool Stream { get; set; } = true;
+    // null = field absent. Classifier calls use the SDK's NON-streaming
+    // create() (no stream field) and parse a JSON message; main-loop requests
+    // always set stream: true explicitly. Defaulting this to true made the
+    // gateway answer SSE to a JSON client — the "Classifier errors" the auto
+    // mode was dying on.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public bool? Stream { get; set; }
     public JsonElement? Thinking { get; set; }
     public JsonElement? Metadata { get; set; }
 }

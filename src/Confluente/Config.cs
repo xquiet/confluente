@@ -57,6 +57,15 @@ public sealed class ModelDef
     public PriceDef? Prices { get; set; }
     public List<string> Caps { get; set; } = new();
     public string KeyFile { get; set; } = ""; // optional: overrides provider key_file
+    // How the model handles the Anthropic `thinking` parameter (verified
+    // against the real endpoints, see models.yaml):
+    //   flexible    (default) accepts enabled or disabled
+    //   always_on   rejects thinking:disabled with a 400 — classifier
+    //               requests get an enabled+fixed-budget override and a
+    //               max_tokens raise so the verdict has room after thinking
+    //   requires_on rejects thinking:disabled with a 400 (same classifier
+    //               treatment as always_on)
+    public string Thinking { get; set; } = "flexible";
 }
 
 // Key material never lives in config files: `key_file` points at a text

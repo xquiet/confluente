@@ -7,6 +7,17 @@
 # peak_windows_utc = hours billed at the peak rate; all other hours
 # (weekends included) bill at off-peak. Caps are placeholders until
 # fixture-tested against the real APIs (spec §4.2).
+#
+# thinking: how the model handles the Anthropic `thinking` parameter on the
+# anthropic wire (verified live against the endpoints, 2026-08-30):
+#   flexible    (default) accepts enabled or disabled
+#   always_on   rejects thinking:disabled with a 400 — the gateway overrides
+#               classifier requests with an enabled budget and raises
+#               max_tokens so the verdict fits after thinking
+#   requires_on rejects thinking:disabled with a 400 (same classifier
+#               treatment as always_on)
+# The openai wire doesn't map thinking, so the field only matters for the
+# anthropic-leg providers (zai, kimi, qwen).
 
 - id: deepseek-v4-flash
   provider: deepseek
@@ -56,11 +67,14 @@
       - { start: 1, end: 4, days: weekdays }
       - { start: 6, end: 10, days: weekdays }
 
-# Z.ai — flat pricing, no time windows.
+# Z.ai — flat pricing, no time windows. GLM 5.x rejects thinking:disabled
+# with a 400 (error 1210, "This model always engages in thinking"); glm-4.6v
+# accepts it (verified live).
 - id: glm-5.3
   provider: zai
   context: 1000000
   caps: [tool-use:reliable, thinking, coding]
+  thinking: always_on
   prices:
     cost_in: 1.40
     cost_out: 4.40
@@ -70,6 +84,7 @@
   provider: zai
   context: 1000000
   caps: [tool-use:reliable, vision, thinking, coding, speed:fast]
+  thinking: always_on
   prices:
     # 50% promo until 2026-09-09 (UTC+8); standard 0.15 / 0.50 re-applies after
     cost_in: 0.075
@@ -96,6 +111,7 @@
   provider: kimi
   context: 256000
   caps: [tool-use:basic, vision, thinking, coding]
+  thinking: requires_on
   prices:
     cost_in: 0.95
     cost_out: 4.00
@@ -114,18 +130,20 @@
   provider: kimi
   context: 256000
   caps: [tool-use:basic, vision, thinking]
+  thinking: requires_on
   prices:
     cost_in: 0.95
     cost_out: 4.00
     cache_hit_in: 0.16
 
 # Qwen — flat pricing, marketplace pages (www.qwencloud.com/models/<id>).
-# All four verified live against the anthropic endpoint: thinking always-on,
-# tool_use + vision accepted. qwen3.8-flash rejects tool_choice
-# tool/any (400) — basic tier only. qwen3.7-plus carries a 20% off promo
-# (no published end date); seed holds the discounted rate.
-# qwen3.8-max is expensive: pin it for extreme jobs (`confluente force
-# qwen3.8-max` / `/model qwen3.8-max`).
+# All four verified live against the anthropic endpoint: thinking:disabled
+# is ACCEPTED (verdicts come back fast, though sometimes with a missing
+# closing tag — the gateway sanitizer repairs that), tool_use + vision
+# accepted. qwen3.8-flash rejects tool_choice tool/any (400) — basic tier
+# only. qwen3.7-plus carries a 20% off promo (no published end date); seed
+# holds the discounted rate. qwen3.8-max is expensive: pin it for extreme
+# jobs (`confluente force qwen3.8-max` / `/model qwen3.8-max`).
 - id: qwen3.7-flash
   provider: qwen
   context: 1000000
