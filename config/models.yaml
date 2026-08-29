@@ -86,12 +86,16 @@
     cost_out: 0.90
     cache_hit_in: 0.05
 
-# Kimi — flat pricing. kimi-k2.7-code-highspeed (1.90 / 8.00) deliberately
-# not registered: speed is not a driver.
+# Kimi — anthropic-native leg, flat pricing. kimi-k2.7-code-highspeed
+# (1.90 / 8.00) deliberately not registered: speed is not a driver.
+# Verified live on the anthropic leg: kimi-k2.7-code and kimi-k2.6 require
+# thinking enabled (explicit "disabled" → 400) and reject tool_choice
+# tool/any combined with thinking (400) — basic tier only. kimi-k3 accepts
+# forced tool_choice and thinking disabled.
 - id: kimi-k2.7-code
   provider: kimi
   context: 256000
-  caps: [tool-use:reliable, vision, thinking, coding]
+  caps: [tool-use:basic, vision, thinking, coding]
   prices:
     cost_in: 0.95
     cost_out: 4.00
@@ -114,3 +118,46 @@
     cost_in: 0.95
     cost_out: 4.00
     cache_hit_in: 0.16
+
+# Qwen — flat pricing, marketplace pages (www.qwencloud.com/models/<id>).
+# All four verified live against the anthropic endpoint: thinking always-on,
+# tool_use + vision accepted. qwen3.8-flash rejects tool_choice
+# tool/any (400) — basic tier only. qwen3.7-plus carries a 20% off promo
+# (no published end date); seed holds the discounted rate.
+# qwen3.8-max is expensive: pin it for extreme jobs (`confluente force
+# qwen3.8-max` / `/model qwen3.8-max`).
+- id: qwen3.7-flash
+  provider: qwen
+  context: 1000000
+  caps: [tool-use:basic, vision, thinking, speed:fast]
+  prices:
+    cost_in: 0.03
+    cost_out: 0.13
+    cache_hit_in: 0.003
+
+- id: qwen3.7-plus
+  provider: qwen
+  context: 1000000
+  caps: [tool-use:reliable, vision, thinking]
+  prices:
+    cost_in: 0.32
+    cost_out: 1.28
+    cache_hit_in: 0.032
+
+- id: qwen3.8-flash
+  provider: qwen
+  context: 1000000
+  caps: [tool-use:basic, vision, thinking, speed:fast]
+  prices:
+    cost_in: 0.15
+    cost_out: 0.47
+    cache_hit_in: 0.016
+
+- id: qwen3.8-max
+  provider: qwen
+  context: 1000000
+  caps: [tool-use:reliable, vision, thinking, coding]
+  prices:
+    cost_in: 2.0
+    cost_out: 6.0
+    cache_hit_in: 0.17

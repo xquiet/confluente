@@ -20,10 +20,20 @@ zai:
   key_file: ~/.secrets/glm_mga.key
 
 kimi:
-  api_base: https://api.moonshot.ai
-  wire: openai
+  # Anthropic-native leg (https://platform.kimi.ai/docs/guide/claude-code-kimi);
+  # the client appends /v1/messages, so the base includes /anthropic.
+  api_base: https://api.moonshot.ai/anthropic
+  wire: anthropic
   key_env: KIMI_API_KEY
   key_file: ~/.secrets/kimi_mga.key
+
+# Qwen — Anthropic-native leg. Flat pricing; marketplace pages
+# (www.qwencloud.com/models/<id>) are the authoritative price source.
+qwen:
+  api_base: https://dashscope-intl.aliyuncs.com/apps/anthropic
+  wire: anthropic
+  key_env: DASHSCOPE_API_KEY
+  key_file: ~/.secrets/qwen_mga.key
 
 # OpenRouter — fourth leg (same OpenAI-compat client). Prices come from its
 # public /api/v1/models (no key) via `prices update`; models are registered

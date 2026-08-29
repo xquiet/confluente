@@ -2,7 +2,7 @@
 
 Local gateway between **Claude Code** and a set of LLM APIs, switching on
 exactly two drivers: **API costs** and **model capabilities** — nothing else.
-Providers (phase 1): DeepSeek, Z.ai (GLM), Kimi. Spec: [`spec.md`](spec.md).
+Providers (phase 1): DeepSeek, Z.ai (GLM), Kimi, Qwen. Spec: [`spec.md`](spec.md).
 
 Claude Code does everything else (agent loop, tools, context management); the
 gateway only emulates the Anthropic Messages API and routes.
@@ -17,7 +17,7 @@ gateway only emulates the Anthropic Messages API and routes.
     Configurable per model in `models.yaml` or per provider in
     `providers.yaml`.
   - `key_env:` — environment variable fallback: `DEEPSEEK_API_KEY`,
-    `ZAI_API_KEY`, `KIMI_API_KEY`.
+    `ZAI_API_KEY`, `KIMI_API_KEY`, `DASHSCOPE_API_KEY` (Qwen).
 
   Precedence: model `key_file` → provider `key_file` → provider `key_env`.
   Files are read per request (rewrite the file to rotate, no restart); a
@@ -63,6 +63,7 @@ source "$HOME/Workspace/experiments/confluente/tools/ccgw.sh"   # add this line 
 | `ccglm` | `glm-5.3` | Z.ai flagship pinned |
 | `ccglmflash` | `glm-5.3-flash` | Z.ai flash pinned (promo until 2026-09-09) |
 | `cckimi` | `kimi-k3` | Kimi flagship pinned |
+| `ccqwenmax` | `qwen3.8-max` | Qwen flagship pinned (expensive — extreme jobs only) |
 
 What they do: read `bind`/`token` from `config/gateway.yaml` (no secret is
 copied into the shell config), fail fast with a start hint if `/healthz`
@@ -135,8 +136,9 @@ dotnet run --project src/Confluente -- prices update
 - Source: the provider pricing pages —
   `api-docs.deepseek.com/quick_start/pricing`,
   `docs.z.ai/guides/overview/pricing`,
-  `platform.kimi.ai/docs/pricing/chat-*` — with the OpenRouter public API as
-  fallback for any model still missing.
+  `platform.kimi.ai/docs/pricing/chat-*`,
+  `www.qwencloud.com/models/<id>` (marketplace) — with the OpenRouter public
+  API as fallback for any model still missing.
 - Time-of-day aware: DeepSeek models carry peak windows (01–04 & 06–10 UTC,
   weekdays; off-peak = half rate). The router scores candidates at the current
   UTC time and records `price_tier` (`flat|peak|off-peak`) in the ledger.

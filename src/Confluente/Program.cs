@@ -373,7 +373,8 @@ static async Task CliPrices(string dir)
         {
             ("deepseek", "api-docs.deepseek.com/quick_start/pricing", PriceUpdater.FetchDeepSeekAsync),
             ("zai", "docs.z.ai/guides/overview/pricing", PriceUpdater.FetchZaiAsync),
-            ("kimi", "platform.kimi.ai/docs/pricing", PriceUpdater.FetchKimiAsync)
+            ("kimi", "platform.kimi.ai/docs/pricing", PriceUpdater.FetchKimiAsync),
+            ("qwen", "www.qwencloud.com/models/<id>", PriceUpdater.FetchQwenAsync)
         };
         foreach (var (prov, page, fetch) in fetchers)
         {

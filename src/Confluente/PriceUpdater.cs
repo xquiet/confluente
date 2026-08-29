@@ -135,6 +135,44 @@ public static class PriceUpdater
         return result;
     }
 
+    // ---- Qwen: https://www.qwencloud.com/models/<id> (marketplace pages) ----
+    // Price menu per model: name + optional struck originalPrice (promo live;
+    // the trailing non-struck value bills) + current price. CacheHitIn =
+    // explicit cache read. No published promo end date on the page.
+    public static async Task<Dictionary<string, PriceDef>> FetchQwenAsync(HttpClient http, CancellationToken ct)
+    {
+        var ids = new[] { "qwen3.7-flash", "qwen3.7-plus", "qwen3.8-flash", "qwen3.8-max" };
+        var result = new Dictionary<string, PriceDef>();
+        foreach (var id in ids)
+        {
+            try
+            {
+                var html = await http.GetStringAsync($"https://www.qwencloud.com/models/{id}", ct);
+                var flat = Regex.Replace(html, "\\s+", " ");
+                double? costIn = null, costOut = null, cacheHit = null;
+                foreach (Match li in Regex.Matches(flat, "<li class=\"[^\"]*priceMenuItem[^\"]*\">(.*?)</li>"))
+                {
+                    var seg = li.Groups[1].Value;
+                    var name = Regex.Match(seg, "priceName\">([^<]+)<").Groups[1].Value;
+                    // originalPrice (struck, promo rows only) precedes the current one
+                    var vals = Regex.Matches(seg, "Symbol\">\\$</span><span>([0-9.]+)</span>")
+                        .Select(v => P(v.Groups[1].Value)).ToArray();
+                    var val = vals.Length >= 2 ? vals[^1] : vals.Length == 1 ? vals[0] : -1.0;
+                    switch (name)
+                    {
+                        case "Input": costIn = val; break;
+                        case "Output": costOut = val; break;
+                        case "Explicit Cache Read": cacheHit = val; break;
+                    }
+                }
+                if (costIn is double ci && costOut is double co)
+                    result[id] = new PriceDef { CostIn = ci, CostOut = co, CacheHitIn = cacheHit };
+            }
+            catch (HttpRequestException) { /* report as missing at the caller */ }
+        }
+        return result;
+    }
+
     // ---- OpenRouter cross-check: https://openrouter.ai/api/v1/models (no key) ----
     public static async Task<Dictionary<string, (double CostIn, double CostOut)>> FetchOpenRouterAsync(
         HttpClient http, CancellationToken ct)

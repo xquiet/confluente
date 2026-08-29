@@ -53,6 +53,7 @@ ccgw()       { _ccgw auto "$@"; }          # two-driver routing (cheapest capabl
 ccglm()      { _ccgw glm-5.3 "$@"; }       # Z.ai flagship
 ccglmflash() { _ccgw glm-5.3-flash "$@"; } # Z.ai flash (promo until 2026-09-09)
 cckimi()     { _ccgw kimi-k3 "$@"; }       # Kimi flagship
+ccqwenmax()  { _ccgw qwen3.8-max "$@"; }   # Qwen flagship (expensive — extreme jobs)
 
 # Add more models with one line, e.g.:
 #   ccdeepgw() { _ccgw deepseek-v4-pro "$@"; }
@@ -63,7 +64,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     echo
     echo "  ccgw        two-driver routing ('auto' — cheapest capable model)"
     echo "  ccglm       glm-5.3       ccglmflash   glm-5.3-flash"
-    echo "  cckimi      kimi-k3"
+    echo "  cckimi      kimi-k3       ccqwenmax    qwen3.8-max"
     echo
     echo "  in-session model switch: /model <id>"
 fi

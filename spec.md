@@ -113,13 +113,17 @@ providers:
     wire: anthropic
     # alt: https://api.z.ai/v1 (OpenAI-compat) — verify at seed
   kimi:
-    api_base: https://api.moonshot.ai/v1   # OpenAI-compat (CN: api.moonshot.cn)
-    wire: openai
+    api_base: https://api.moonshot.ai/anthropic   # Anthropic-native /v1/messages
+    wire: anthropic
+  qwen:
+    api_base: https://dashscope-intl.aliyuncs.com/apps/anthropic  # Anthropic-native
+    wire: anthropic
 
 # models.yaml — costs are seeds; the authoritative matrix lives in the price
 # store (`confluente prices update` fetches the provider pricing pages:
 # api-docs.deepseek.com/quick_start/pricing, docs.z.ai/guides/overview/pricing,
-# platform.kimi.ai/docs/pricing/chat-*).
+# platform.kimi.ai/docs/pricing/chat-*,
+# www.qwencloud.com/models/<id> marketplace pages).
 models:
   - id: deepseek-v4-flash            # 1M ctx; peak 01-04 & 06-10 UTC weekdays
     provider: deepseek
@@ -147,16 +151,28 @@ models:
   - id: glm-4.6v                     # 128K ctx, vision
     provider: zai
     caps: [tool-use:basic, vision, thinking]
-  - id: kimi-k2.7-code               # 256K ctx, multimodal coding model
-    provider: kimi
-    caps: [tool-use:reliable, vision, thinking, coding]
-  - id: kimi-k3                      # 1M ctx flagship, reasoning always-on
-    provider: kimi
+  - id: kimi-k2.7-code               # 256K ctx, multimodal; requires thinking on;
+    provider: kimi                    # tool_choice tool/any + thinking → 400
+    caps: [tool-use:basic, vision, thinking, coding]
+  - id: kimi-k3                      # 1M ctx flagship; accepts thinking off
+    provider: kimi                    # and forced tool_choice
     caps: [tool-use:reliable, thinking, coding]
-  - id: kimi-k2.6                    # 256K ctx, vision
+  - id: kimi-k2.6                    # 256K ctx, vision; thinking must be enabled
     provider: kimi
     caps: [tool-use:basic, vision, thinking]
   # kimi-k2.7-code-highspeed deliberately not registered: speed is not a driver
+  - id: qwen3.7-flash                # 1M ctx; thinking always-on; cheapest flat leg
+    provider: qwen
+    caps: [tool-use:basic, vision, thinking, speed:fast]
+  - id: qwen3.7-plus                 # 1M ctx; 20% off promo (no published end date)
+    provider: qwen
+    caps: [tool-use:reliable, vision, thinking]
+  - id: qwen3.8-flash                # 1M ctx; rejects tool_choice tool/any (400)
+    provider: qwen
+    caps: [tool-use:basic, vision, thinking, speed:fast]
+  - id: qwen3.8-max                  # 1M ctx; expensive — pin for extreme jobs
+    provider: qwen
+    caps: [tool-use:reliable, vision, thinking, coding]
 
 virtual:
   auto: { require: [] }        # cheapest model that satisfies the derived caps
@@ -267,7 +283,7 @@ before `message_stop`; propagate client disconnects as upstream aborts.
   resolve against the config dir. Files are read per request (rotation =
   rewrite the file, no restart); a configured file that is missing/empty
   fails loudly (529 naming the file), never falls back silently.
-- **Pools per provider** — `deepseek: [k1, …]`, `zai: [k1, …]`, `kimi: [k1, …]`.
+- **Pools per provider** — `deepseek: [k1, …]`, `zai: [k1, …]`, `kimi: [k1, …]`, `qwen: [k1, …]`.
 - **Per-key state** — `healthy | quarantined(until, reason)`. Quarantine on 401
   (revoked), 429 (respect `Retry-After`), 529.
 - **Rotation** — round-robin within pool; retry once on quarantine.
