@@ -1,4 +1,5 @@
 using System.Net;
+using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -25,10 +26,17 @@ if (args.Length > 0 && args[0] == "force")
     return;
 }
 
+if (args.Length > 0 && (args[0] == "--version" || args[0] == "-V" || args[0] == "version"))
+{
+    Console.WriteLine($"confluente {AppVersion()}");
+    return;
+}
+
 // ---- server ----
 
 var configDir = ResolveDir(args.Length > 0 ? args[0] : "config");
 var cfg = ConfigLoader.Load(configDir);
+Console.WriteLine($"[confluente] {AppVersion()} listening on {cfg.Gateway.Bind} (config {configDir})");
 var prices = PriceStore.Load(configDir, cfg.Models, cfg.Gateway.PriceTtlDays);
 foreach (var stale in prices.StaleModels(DateTime.UtcNow))
     Console.WriteLine($"[confluente] price for '{stale}' is stale/unverified — run: dotnet run -- prices update");
@@ -48,7 +56,7 @@ var ledgerDir = Path.IsPathRooted(cfg.Gateway.LedgerDir)
 var ledger = new Ledger(ledgerDir);
 var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
 
-app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
+app.MapGet("/healthz", () => Results.Ok(new { status = "ok", version = AppVersion() }));
 
 app.MapGet("/v1/models", () =>
 {
@@ -375,6 +383,12 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
 app.Run();
 
 // ---- helpers ----
+
+// Version from <Version> in Confluente.csproj (single source of truth); the
+// SDK copies it into the assembly informational version at build.
+static string AppVersion() =>
+    Assembly.GetExecutingAssembly().GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion
+        is string v ? v.Split('+')[0] : "dev";
 
 // `dotnet run` launches the app with CWD = project dir, which would break
 // relative config paths. Resolve against the shell's PWD (set by bash) so

@@ -154,6 +154,17 @@ Set `dry_run: true` in `gateway.yaml`: requests get the routing decision as
 the reply (model, reason, cost estimate), no backend call, no key needed.
 Useful with curl to check what `auto` picks.
 
+## Version
+
+The release version lives in `src/Confluente/Confluente.csproj` (`<Version>`)
+— the single source of truth; releases are tagged `vX.Y.Z` on master.
+
+```sh
+dotnet run --project src/Confluente -- --version   # → confluente 0.2.0
+```
+
+Printed at startup and exposed by `/healthz` (`version` field).
+
 ## Config
 
 | File | Purpose |
