@@ -1,3 +1,5 @@
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Confluente;
@@ -20,4 +22,9 @@ public sealed class Ledger
         lock (_lock)
             File.AppendAllText(Path.Combine(_dir, "requests.jsonl"), JsonSerializer.Serialize(entry) + "\n");
     }
+
+    // Passthrough bearer tokens are recorded as fingerprints only — the raw
+    // value never reaches a log (same invariant as provider keys).
+    public static string Sha256(string value) =>
+        Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
 }

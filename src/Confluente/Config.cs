@@ -23,6 +23,10 @@ public sealed class GatewaySettings
     // Classifier requests (query_source: auto_mode) skip the subscription by
     // default — tiny frequent calls shouldn't burn quota.
     public bool ClassifierSubscription { get; set; }
+    // Soft quota filter: max subscription-billed requests per model per
+    // rolling 5-hour window (a depletion estimate — the real quota is shared
+    // with claude.ai). 0 = never filter; 429 quarantine is the real backstop.
+    public int SubscriptionQuotaLimit { get; set; }
 }
 
 public sealed class ProviderDef

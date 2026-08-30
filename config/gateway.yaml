@@ -13,3 +13,7 @@ subscription_mode: auto
 # Classifier requests skip the subscription (tiny frequent calls shouldn't
 # burn quota).
 classifier_subscription: off
+# Soft quota filter: max subscription-billed requests per model per rolling
+# 5-hour window (depletion estimate only). 0 = never filter; the 429
+# quarantine is the real backstop.
+subscription_quota_limit: 0

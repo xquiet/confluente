@@ -54,6 +54,7 @@ var ledgerDir = Path.IsPathRooted(cfg.Gateway.LedgerDir)
     ? cfg.Gateway.LedgerDir
     : Path.GetFullPath(Path.Combine(configDir, cfg.Gateway.LedgerDir));
 var ledger = new Ledger(ledgerDir);
+var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimit);
 var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok", version = AppVersion() }));
@@ -123,17 +124,35 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     var pin = File.Exists(pinFile) ? File.ReadAllText(pinFile).Trim() : null;
     var effectivePin = pin ?? (cfg.Gateway.DefaultModel != "auto" ? cfg.Gateway.DefaultModel : null);
     var isClassifier = req.QuerySource == "auto_mode";
-    var routed = Router.Route(req, cfg, prices, effectivePin, est, out var diag, classifier: isClassifier);
-    if (routed == null)
+    // Subscription zero-cost: on when configured; auto = the anthropic
+    // provider has auth: passthrough; off = never (reserve quota for
+    // claude.ai).
+    var subZero = cfg.Gateway.SubscriptionMode switch
     {
-        ctx.Response.StatusCode = 529;
-        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("overloaded_error", diag), ct);
-        return;
-    }
-    var modelDef = routed.Model;
-    var modelId = modelDef.Id;
-    var provider = routed.Provider;
+        "on" => true,
+        "off" => false,
+        _ => cfg.Providers.TryGetValue("anthropic", out var ap) && ap.Auth == "passthrough"
+    };
     var started = DateTime.UtcNow;
+    var failovers = new List<string>();
+
+    // Two attempts: the first route, and — on an upstream 429 from the
+    // anthropic leg — a failover route excluding the quarantined model
+    // (spec §4.5: re-run the two-driver filter, caps never dropped).
+    for (var attempt = 0; attempt < 2; attempt++)
+    {
+        var routed = Router.Route(req, cfg, prices, effectivePin, est, out var diag, classifier: isClassifier,
+            exclude: quotaTracker.QuarantinedIds(DateTime.UtcNow), subscriptionZeroCost: subZero,
+            classifierSkipSubscription: !cfg.Gateway.ClassifierSubscription);
+        if (routed == null)
+        {
+            ctx.Response.StatusCode = 529;
+            await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("overloaded_error", diag), ct);
+            return;
+        }
+        var modelDef = routed.Model;
+        var modelId = modelDef.Id;
+        var provider = routed.Provider;
 
     // Dry-run: routing decision + ledger entry, no backend call, no key needed.
     if (cfg.Gateway.DryRun)
@@ -173,220 +192,55 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             provider = modelDef.Provider,
             reason = "dry-run:" + routed.Reason,
             classifier = routed.Classifier,
+            billing = routed.Billing,
             input_tokens = routed.EstPromptTokens,
             output_tokens = dryOutputTokens,
             cost_est = routed.Cost,
             price_tier = routed.PriceTier,
-            failovers = Array.Empty<string>(),
+            failovers = failovers,
             latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
         });
         return;
     }
 
-    var (apiKey, keySource) = ResolveUpstreamKey(provider, modelDef, configDir, clientBearer);
-    if (apiKey.Length == 0)
-    {
-        ctx.Response.StatusCode = 529;
-        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("overloaded_error",
-            $"routed to '{modelId}' but no key for provider '{modelDef.Provider}' ({keySource})"), ct);
-        return;
-    }
-
-    var inputTokens = routed.EstPromptTokens;
-    var outputTokens = 0;
-    var finishReason = "";
-    try
-    {
-        if (isClassifier)
+        var (apiKey, keySource, oauthPassthrough) = ResolveUpstreamKey(provider, modelDef, configDir, clientBearer);
+        if (apiKey.Length == 0)
         {
-            // Classifier request (query_source: auto_mode) — unified path for
-            // both wires and both response modes. The response must honor the
-            // request's stream flag (the client's classifier calls are
-            // NON-streaming — see Wire/Anthropic.cs), and the verdict must be
-            // exactly one clean tag: backend text is buffered and re-emitted
-            // via CleanVerdict, which fails closed with a deny.
-            ClassifierGuard.PrepareClassifierRequest(req, modelDef, provider.Wire);
-            var acc = new StringBuilder();
-            if (provider.Wire == "anthropic")
-            {
-                var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders);
-                if (req.Stream == true)
-                {
-                    var (upIn, upOut, upStop) = await native.StreamAsync(req, modelId, (n, d) =>
-                    {
-                        if (n == "content_block_delta")
-                        {
-                            using var doc = JsonDocument.Parse(d);
-                            var delta = doc.RootElement.GetProperty("delta");
-                            if (delta.TryGetProperty("text", out var t))
-                                acc.Append(t.GetString());
-                        }
-                        return Task.CompletedTask;
-                    }, ct);
-                    inputTokens = upIn ?? inputTokens;
-                    outputTokens = upOut ?? 0;
-                    finishReason = upStop ?? "";
-                }
-                else
-                {
-                    var (json, stop, upIn, upOut) = await native.CompleteAsync(req, modelId, ct);
-                    inputTokens = upIn ?? inputTokens;
-                    outputTokens = upOut ?? 0;
-                    finishReason = stop ?? "";
-                    acc.Append(Translator.ExtractCompletionText(json));
-                }
-            }
-            else
-            {
-                var chat = Translator.ToChat(req, modelId);
-                var client = new OpenAiCompatClient(http, provider.ApiBase, apiKey);
-                if (req.Stream == true)
-                {
-                    await client.StreamChatAsync(chat, chunk =>
-                    {
-                        if (chunk.CompletionTokens is int c2) outputTokens = c2;
-                        if (chunk.FinishReason is string fr) finishReason = fr;
-                        if (chunk.TextDelta is { Length: > 0 } t) acc.Append(t);
-                        return Task.CompletedTask;
-                    }, ct);
-                }
-                else
-                {
-                    var completion = await client.CompleteAsync(chat, ct);
-                    outputTokens = completion.CompletionTokens ?? 0;
-                    finishReason = completion.FinishReason ?? "";
-                    if (completion.Content is { Length: > 0 } c) acc.Append(c);
-                }
-            }
-
-            var verdict = ClassifierGuard.CleanVerdict(acc.ToString(), req);
-            var replyOutputTokens = Math.Max(1, outputTokens);
-            if (req.Stream == true)
-            {
-                ctx.Response.StatusCode = (int)HttpStatusCode.OK;
-                ctx.Response.ContentType = "text/event-stream";
-                ctx.Response.Headers.CacheControl = "no-cache";
-                var sse = new SseWriter(ctx.Response.Body);
-                var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
-                await relay.StartAsync(inputTokens, ct);
-                await relay.ChunkAsync(new StreamChunk(verdict, new(), "stop", null, null), ct);
-                // end_turn, never the backend's stop reason — max_tokens etc.
-                // would make the client reject the verdict.
-                await relay.FinishAsync("", replyOutputTokens, ct);
-                await sse.DisposeAsync();
-            }
-            else
-            {
-                ctx.Response.ContentType = "application/json";
-                await ctx.Response.WriteAsync(Translator.ComposeCompletionJson(
-                    new ChatMessageOut(verdict, null, "end_turn", inputTokens, replyOutputTokens),
-                    modelId, inputTokens), ct);
-            }
-
-            ledger.Append(new
-            {
-                ts = DateTime.UtcNow.ToString("o"),
-                model = modelId,
-                provider = modelDef.Provider,
-                reason = routed.Reason,
-                classifier = true,
-                input_tokens = inputTokens,
-                output_tokens = outputTokens,
-                cost_est = routed.Cost,
-                price_tier = routed.PriceTier,
-                failovers = Array.Empty<string>(),
-                latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
-            });
+            ctx.Response.StatusCode = 529;
+            await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("overloaded_error",
+                $"routed to '{modelId}' but no key for provider '{modelDef.Provider}' ({keySource})"), ct);
             return;
         }
 
-        if (provider.Wire == "anthropic")
+        try
         {
-            // Anthropic-native passthrough: the request is already Anthropic
-            // Messages format — re-serialize, relay upstream SSE verbatim
-            // (model id rewritten), harvest real usage for the ledger.
-            var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders);
-            if (req.Stream == true)
+            await RunAttempt(ctx, ct, req, routed, provider, modelDef, modelId, apiKey, keySource,
+                oauthPassthrough, http, nativeHeaders, ledger, quotaTracker, failovers, started, isClassifier);
+            return;
+        }
+        catch (UpstreamException ex) when (attempt == 0 && ex.Status == HttpStatusCode.TooManyRequests && provider.Wire == "anthropic")
+        {
+            // Per-model quarantine (not per-provider: Opus throttles while
+            // Haiku keeps working), honoring Retry-After.
+            quotaTracker.Quarantine(modelId, DateTime.UtcNow, ex.RetryAfterSeconds ?? 60);
+            failovers.Add(modelId);
+        }
+        catch (UpstreamException ex)
+        {
+            var (status, errorType) = MapUpstream(ex.Status);
+            if (!ctx.Response.HasStarted)
             {
-                ctx.Response.StatusCode = (int)HttpStatusCode.OK;
-                ctx.Response.ContentType = "text/event-stream";
-                ctx.Response.Headers.CacheControl = "no-cache";
-                var sse = new SseWriter(ctx.Response.Body);
-                var (upIn, upOut, upStop) = await native.StreamAsync(req, modelId, (n, d) => sse.EventAsync(n, d, ct), ct);
-                inputTokens = upIn ?? inputTokens;
-                outputTokens = upOut ?? 0;
-                finishReason = upStop ?? "";
-                await sse.DisposeAsync();
+                ctx.Response.StatusCode = status;
+                await ctx.Response.WriteAsJsonAsync(ErrorEnvelope(errorType, $"upstream {modelDef.Provider}: {Truncate(ex.Body, 300)}"), ct);
             }
             else
             {
-                var (json, stop, upIn, upOut) = await native.CompleteAsync(req, modelId, ct);
-                inputTokens = upIn ?? inputTokens;
-                outputTokens = upOut ?? 0;
-                finishReason = stop ?? "";
-                ctx.Response.ContentType = "application/json";
-                await ctx.Response.WriteAsync(json, ct);
-            }
-        }
-        else
-        {
-            var chat = Translator.ToChat(req, modelId);
-            var client = new OpenAiCompatClient(http, provider.ApiBase, apiKey);
-            if (req.Stream == true)
-            {
-                ctx.Response.StatusCode = (int)HttpStatusCode.OK;
-                ctx.Response.ContentType = "text/event-stream";
-                ctx.Response.Headers.CacheControl = "no-cache";
                 var sse = new SseWriter(ctx.Response.Body);
-                var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
-                await relay.StartAsync(inputTokens, ct);
-                await client.StreamChatAsync(chat, chunk =>
-                {
-                    if (chunk.CompletionTokens is int c2) outputTokens = c2;
-                    if (chunk.FinishReason is string fr) finishReason = fr;
-                    return relay.ChunkAsync(chunk, ct);
-                }, ct);
-                await relay.FinishAsync(finishReason, outputTokens, ct);
+                await sse.EventAsync("error", JsonSerializer.Serialize(ErrorEnvelope(errorType,
+                    $"upstream {modelDef.Provider} {(int)ex.Status}: {Truncate(ex.Body, 300)}"), Json.Snake), CancellationToken.None);
                 await sse.DisposeAsync();
             }
-            else
-            {
-                var completion = await client.CompleteAsync(chat, ct);
-                outputTokens = completion.CompletionTokens ?? 0;
-                finishReason = completion.FinishReason ?? "";
-                ctx.Response.ContentType = "application/json";
-                await ctx.Response.WriteAsync(Translator.ComposeCompletionJson(completion, modelId, inputTokens), ct);
-            }
-        }
-        ledger.Append(new
-        {
-            ts = DateTime.UtcNow.ToString("o"),
-            model = modelId,
-            provider = modelDef.Provider,
-            reason = routed.Reason,
-            classifier = routed.Classifier,
-            input_tokens = inputTokens,
-            output_tokens = outputTokens,
-            cost_est = routed.Cost,
-            price_tier = routed.PriceTier,
-            failovers = Array.Empty<string>(),
-            latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
-        });
-    }
-    catch (UpstreamException ex)
-    {
-        var (status, errorType) = MapUpstream(ex.Status);
-        if (!ctx.Response.HasStarted)
-        {
-            ctx.Response.StatusCode = status;
-            await ctx.Response.WriteAsJsonAsync(ErrorEnvelope(errorType, $"upstream {modelDef.Provider}: {Truncate(ex.Body, 300)}"), ct);
-        }
-        else
-        {
-            var sse = new SseWriter(ctx.Response.Body);
-            await sse.EventAsync("error", JsonSerializer.Serialize(ErrorEnvelope(errorType,
-                $"upstream {modelDef.Provider} {(int)ex.Status}: {Truncate(ex.Body, 300)}"), Json.Snake), CancellationToken.None);
-            await sse.DisposeAsync();
+            return;
         }
     }
 });
@@ -516,19 +370,232 @@ static string ReadAuth(HttpContext ctx)
 
 // Upstream key selection: passthrough providers forward the client's OAuth
 // bearer (subscription billing); when the client sent none (static-token
-// session, auth: key mode), the provider's own key is the fallback.
-static (string Key, string Source) ResolveUpstreamKey(
+// session, auth: key mode), the provider's own key is the fallback. The
+// third element flags whether the key really IS the client's OAuth bearer
+// (only then does the ledger record a fingerprint of it).
+static (string Key, string Source, bool OauthPassthrough) ResolveUpstreamKey(
     ProviderDef provider, ModelDef modelDef, string configDir, string clientBearer)
 {
     if (provider.Auth == "passthrough")
     {
-        if (Auth.IsOAuthBearer(clientBearer)) return (clientBearer, "passthrough bearer");
+        if (Auth.IsOAuthBearer(clientBearer)) return (clientBearer, "passthrough bearer", true);
         var (key, source) = Keys.Get(provider, modelDef, configDir);
         return key.Length > 0
-            ? (key, "passthrough fallback: " + source)
-            : ("", "no passthrough bearer and " + source);
+            ? (key, "passthrough fallback: " + source, false)
+            : ("", "no passthrough bearer and " + source, false);
     }
-    return Keys.Get(provider, modelDef, configDir);
+    var (k, s) = Keys.Get(provider, modelDef, configDir);
+    return (k, s, false);
+}
+
+// Executes one routed attempt: classifier path (buffered verdict) or plain
+// relay, anthropic-native or OpenAI-compat wire. Throws UpstreamException —
+// the caller's catch clauses quarantine on 429 and map errors to the client.
+static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicRequest req, RouteResult routed,
+    ProviderDef provider, ModelDef modelDef, string modelId, string apiKey, string keySource,
+    bool oauthPassthrough, HttpClient http, NativeRequestHeaders nativeHeaders, Ledger ledger,
+    QuotaTracker quotaTracker, List<string> failovers, DateTime started, bool isClassifier)
+{
+    var auth = oauthPassthrough ? "passthrough"
+        : keySource.Contains("key_file") ? "key_file" : "key_env";
+    var authFp = oauthPassthrough ? Ledger.Sha256(apiKey) : null;
+    NativeQuota? upQuota = null;
+
+    var inputTokens = routed.EstPromptTokens;
+    var outputTokens = 0;
+    var finishReason = "";
+    if (isClassifier)
+    {
+        // Classifier request (query_source: auto_mode) — unified path for
+        // both wires and both response modes. The response must honor the
+        // request's stream flag (the client's classifier calls are
+        // NON-streaming — see Wire/Anthropic.cs), and the verdict must be
+        // exactly one clean tag: backend text is buffered and re-emitted
+        // via CleanVerdict, which fails closed with a deny.
+        ClassifierGuard.PrepareClassifierRequest(req, modelDef, provider.Wire);
+        var acc = new StringBuilder();
+        if (provider.Wire == "anthropic")
+        {
+            var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders);
+            if (req.Stream == true)
+            {
+                var (upIn, upOut, upStop, quota) = await native.StreamAsync(req, modelId, (n, d) =>
+                {
+                    if (n == "content_block_delta")
+                    {
+                        using var doc = JsonDocument.Parse(d);
+                        var delta = doc.RootElement.GetProperty("delta");
+                        if (delta.TryGetProperty("text", out var t))
+                            acc.Append(t.GetString());
+                    }
+                    return Task.CompletedTask;
+                }, ct);
+                inputTokens = upIn ?? inputTokens;
+                outputTokens = upOut ?? 0;
+                finishReason = upStop ?? "";
+                upQuota = quota;
+            }
+            else
+            {
+                var (json, stop, upIn, upOut, quota) = await native.CompleteAsync(req, modelId, ct);
+                inputTokens = upIn ?? inputTokens;
+                outputTokens = upOut ?? 0;
+                finishReason = stop ?? "";
+                upQuota = quota;
+                acc.Append(Translator.ExtractCompletionText(json));
+            }
+        }
+        else
+        {
+            var chat = Translator.ToChat(req, modelId);
+            var client = new OpenAiCompatClient(http, provider.ApiBase, apiKey);
+            if (req.Stream == true)
+            {
+                await client.StreamChatAsync(chat, chunk =>
+                {
+                    if (chunk.CompletionTokens is int c2) outputTokens = c2;
+                    if (chunk.FinishReason is string fr) finishReason = fr;
+                    if (chunk.TextDelta is { Length: > 0 } t) acc.Append(t);
+                    return Task.CompletedTask;
+                }, ct);
+            }
+            else
+            {
+                var completion = await client.CompleteAsync(chat, ct);
+                outputTokens = completion.CompletionTokens ?? 0;
+                finishReason = completion.FinishReason ?? "";
+                if (completion.Content is { Length: > 0 } c) acc.Append(c);
+            }
+        }
+
+        var verdict = ClassifierGuard.CleanVerdict(acc.ToString(), req);
+        var replyOutputTokens = Math.Max(1, outputTokens);
+        if (req.Stream == true)
+        {
+            ctx.Response.StatusCode = (int)HttpStatusCode.OK;
+            ctx.Response.ContentType = "text/event-stream";
+            ctx.Response.Headers.CacheControl = "no-cache";
+            var sse = new SseWriter(ctx.Response.Body);
+            var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
+            await relay.StartAsync(inputTokens, ct);
+            await relay.ChunkAsync(new StreamChunk(verdict, new(), "stop", null, null), ct);
+            // end_turn, never the backend's stop reason — max_tokens etc.
+            // would make the client reject the verdict.
+            await relay.FinishAsync("", replyOutputTokens, ct);
+            await sse.DisposeAsync();
+        }
+        else
+        {
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync(Translator.ComposeCompletionJson(
+                new ChatMessageOut(verdict, null, "end_turn", inputTokens, replyOutputTokens),
+                modelId, inputTokens), ct);
+        }
+
+        ledger.Append(new
+        {
+            ts = DateTime.UtcNow.ToString("o"),
+            model = modelId,
+            provider = modelDef.Provider,
+            reason = routed.Reason,
+            classifier = true,
+            billing = routed.Billing,
+            auth = auth,
+            auth_fp = authFp,
+            input_tokens = inputTokens,
+            output_tokens = outputTokens,
+            cost_est = routed.Cost,
+            price_tier = routed.PriceTier,
+            failovers = failovers,
+            unified_5h_utilization = upQuota?.Unified5h,
+            unified_7d_utilization = upQuota?.Unified7d,
+            unified_overage_status = upQuota?.OverageStatus,
+            latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
+        });
+        return;
+    }
+
+    if (provider.Wire == "anthropic")
+    {
+        // Anthropic-native passthrough: the request is already Anthropic
+        // Messages format — re-serialize, relay upstream SSE verbatim
+        // (model id rewritten), harvest real usage for the ledger.
+        var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders);
+        if (req.Stream == true)
+        {
+            ctx.Response.StatusCode = (int)HttpStatusCode.OK;
+            ctx.Response.ContentType = "text/event-stream";
+            ctx.Response.Headers.CacheControl = "no-cache";
+            var sse = new SseWriter(ctx.Response.Body);
+            var (upIn, upOut, upStop, quota) = await native.StreamAsync(req, modelId, (n, d) => sse.EventAsync(n, d, ct), ct);
+            inputTokens = upIn ?? inputTokens;
+            outputTokens = upOut ?? 0;
+            finishReason = upStop ?? "";
+            upQuota = quota;
+            await sse.DisposeAsync();
+        }
+        else
+        {
+            var (json, stop, upIn, upOut, quota) = await native.CompleteAsync(req, modelId, ct);
+            inputTokens = upIn ?? inputTokens;
+            outputTokens = upOut ?? 0;
+            finishReason = stop ?? "";
+            upQuota = quota;
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync(json, ct);
+        }
+    }
+    else
+    {
+        var chat = Translator.ToChat(req, modelId);
+        var client = new OpenAiCompatClient(http, provider.ApiBase, apiKey);
+        if (req.Stream == true)
+        {
+            ctx.Response.StatusCode = (int)HttpStatusCode.OK;
+            ctx.Response.ContentType = "text/event-stream";
+            ctx.Response.Headers.CacheControl = "no-cache";
+            var sse = new SseWriter(ctx.Response.Body);
+            var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
+            await relay.StartAsync(inputTokens, ct);
+            await client.StreamChatAsync(chat, chunk =>
+            {
+                if (chunk.CompletionTokens is int c2) outputTokens = c2;
+                if (chunk.FinishReason is string fr) finishReason = fr;
+                return relay.ChunkAsync(chunk, ct);
+            }, ct);
+            await relay.FinishAsync(finishReason, outputTokens, ct);
+            await sse.DisposeAsync();
+        }
+        else
+        {
+            var completion = await client.CompleteAsync(chat, ct);
+            outputTokens = completion.CompletionTokens ?? 0;
+            finishReason = completion.FinishReason ?? "";
+            ctx.Response.ContentType = "application/json";
+            await ctx.Response.WriteAsync(Translator.ComposeCompletionJson(completion, modelId, inputTokens), ct);
+        }
+    }
+    ledger.Append(new
+    {
+        ts = DateTime.UtcNow.ToString("o"),
+        model = modelId,
+        provider = modelDef.Provider,
+        reason = routed.Reason,
+        classifier = routed.Classifier,
+        billing = routed.Billing,
+        auth = auth,
+        auth_fp = authFp,
+        input_tokens = inputTokens,
+        output_tokens = outputTokens,
+        cost_est = routed.Cost,
+        price_tier = routed.PriceTier,
+        failovers = failovers,
+        unified_5h_utilization = upQuota?.Unified5h,
+        unified_7d_utilization = upQuota?.Unified7d,
+        unified_overage_status = upQuota?.OverageStatus,
+        latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
+    });
+    if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
 }
 
 static object ErrorEnvelope(string type, string message) => new { type = "error", error = new { type, message } };

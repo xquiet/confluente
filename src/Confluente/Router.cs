@@ -12,6 +12,8 @@ public sealed class RouteResult
     public int EstPromptTokens { get; init; }
     public string PriceTier { get; init; } = "flat";
     public bool Classifier { get; init; }
+    // subscription | usage — how this request bills
+    public string Billing { get; init; } = "usage";
 }
 
 // Capability derivation from request STRUCTURE only (spec §4.3) — never from
@@ -65,22 +67,28 @@ public static class Capabilities
 public static class Router
 {
     public static RouteResult? Route(AnthropicRequest req, AppConfig cfg, PriceStore prices, string? pin,
-        int estPromptTokens, out string diag, DateTime? utcNow = null, bool classifier = false)
+        int estPromptTokens, out string diag, DateTime? utcNow = null, bool classifier = false,
+        HashSet<string>? exclude = null, bool subscriptionZeroCost = false, bool classifierSkipSubscription = true)
     {
         diag = "";
         var now = utcNow ?? DateTime.UtcNow;
+        // The subscription is already paid: a subscription-billed model costs
+        // zero at the margin. Classifiers skip the subscription by default
+        // (tiny frequent calls shouldn't burn quota).
+        bool SubBilled(ModelDef m) =>
+            m.Subscription && subscriptionZeroCost && !(classifier && classifierSkipSubscription);
 
         // forced: concrete registered model in the request body (/model in Claude Code)
         var concrete = cfg.Models.FirstOrDefault(m => m.Id == req.Model);
         if (concrete != null && cfg.Providers.TryGetValue(concrete.Provider, out var cp))
-            return Make(req, concrete, cp, prices, estPromptTokens, "forced", now, classifier);
+            return Make(req, concrete, cp, prices, estPromptTokens, "forced", now, classifier, SubBilled(concrete));
 
         // forced: global pin (force CLI / default_model)
         if (!string.IsNullOrEmpty(pin) && pin != "auto")
         {
             var pinned = cfg.Models.FirstOrDefault(m => m.Id == pin);
             if (pinned != null && cfg.Providers.TryGetValue(pinned.Provider, out var pp))
-                return Make(req, pinned, pp, prices, estPromptTokens, "forced", now, classifier);
+                return Make(req, pinned, pp, prices, estPromptTokens, "forced", now, classifier, SubBilled(pinned));
             diag = $"pin '{pin}' matches no configured model";
             return null;
         }
@@ -96,6 +104,7 @@ public static class Router
             .Where(m => m.Context >= needCtx)
             .Where(m => required.All(m.Caps.Contains))
             .Where(m => cfg.Providers.ContainsKey(m.Provider))
+            .Where(m => exclude == null || !exclude.Contains(m.Id))
             .ToList();
         if (candidates.Count == 0)
         {
@@ -107,12 +116,14 @@ public static class Router
         var best = candidates
             .Select(m =>
             {
+                var subBilled = SubBilled(m);
                 var rate = prices.Entries.TryGetValue(m.Id, out var e)
                     ? e.RateAt(now)
-                    : (CostIn: double.MaxValue, CostOut: double.MaxValue, Tier: "unknown");
-                return (Model: m, Cost: rate.CostIn == double.MaxValue ? double.MaxValue
-                        : rate.CostIn * estPromptTokens / 1_000_000 + rate.CostOut * req.MaxTokens / 1_000_000,
-                        Tier: rate.Tier);
+                    : (CostIn: double.MaxValue, CostOut: double.MaxValue, Tier: "flat");
+                return (Model: m, Billed: subBilled, Tier: rate.Tier,
+                    Cost: subBilled ? 0.0
+                        : rate.CostIn == double.MaxValue ? double.MaxValue
+                        : rate.CostIn * estPromptTokens / 1_000_000 + rate.CostOut * req.MaxTokens / 1_000_000);
             })
             .OrderBy(x => x.Cost)
             .ThenByDescending(x => x.Model.Context)
@@ -130,17 +141,18 @@ public static class Router
             Cost = best.Cost,
             EstPromptTokens = estPromptTokens,
             PriceTier = best.Tier,
-            Classifier = classifier
+            Classifier = classifier,
+            Billing = best.Billed ? "subscription" : "usage"
         };
     }
 
     private static RouteResult Make(AnthropicRequest req, ModelDef m, ProviderDef p, PriceStore prices,
-        int estPromptTokens, string reason, DateTime now, bool classifier = false)
+        int estPromptTokens, string reason, DateTime now, bool classifier = false, bool subBilled = false)
     {
         var rate = prices.Entries.TryGetValue(m.Id, out var e)
             ? e.RateAt(now)
             : (CostIn: 0.0, CostOut: 0.0, Tier: "flat");
-        var cost = rate.CostIn * estPromptTokens / 1_000_000 + rate.CostOut * req.MaxTokens / 1_000_000;
+        var cost = subBilled ? 0.0 : rate.CostIn * estPromptTokens / 1_000_000 + rate.CostOut * req.MaxTokens / 1_000_000;
         return new RouteResult
         {
             Model = m,
@@ -149,7 +161,8 @@ public static class Router
             Cost = cost,
             EstPromptTokens = estPromptTokens,
             PriceTier = rate.Tier,
-            Classifier = classifier
+            Classifier = classifier,
+            Billing = subBilled ? "subscription" : "usage"
         };
     }
 }

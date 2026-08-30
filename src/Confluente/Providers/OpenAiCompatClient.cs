@@ -10,12 +10,15 @@ public sealed class UpstreamException : Exception
 {
     public HttpStatusCode Status { get; }
     public string Body { get; }
+    // Retry-After in seconds when the upstream sent it (429 quarantine).
+    public int? RetryAfterSeconds { get; }
 
-    public UpstreamException(HttpStatusCode status, string body)
+    public UpstreamException(HttpStatusCode status, string body, int? retryAfterSeconds = null)
         : base($"upstream {(int)status}")
     {
         Status = status;
         Body = body;
+        RetryAfterSeconds = retryAfterSeconds;
     }
 }
 

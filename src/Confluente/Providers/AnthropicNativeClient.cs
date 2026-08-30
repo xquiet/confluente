@@ -160,6 +160,11 @@ public static class BetaHeaders
     }
 }
 
+// Subscription quota observability:
+// the unified-* utilization headers Anthropic sends on responses. Null when
+// absent — never fail the request over unparseable headers.
+public sealed record NativeQuota(string? Unified5h, string? Unified7d, string? OverageStatus);
+
 // Anthropic-native client: the incoming request is already Anthropic
 // Messages format, so this leg is a passthrough — re-serialize, POST to
 // {api_base}/v1/messages, relay the upstream SSE verbatim (model id
@@ -192,11 +197,14 @@ public sealed class AnthropicNativeClient
         if (_version.Length > 0) request.Headers.TryAddWithoutValidation("anthropic-version", _version);
     }
 
-    public async Task<(int? Input, int? Output, string? StopReason)> StreamAsync(
+    public async Task<(int? Input, int? Output, string? StopReason, NativeQuota Quota)> StreamAsync(
         AnthropicRequest req, string modelId, Func<string, string, Task> onEvent, CancellationToken ct)
     {
         // the gateway routes under 'auto'/pins — the upstream must see the
-        // concrete registry id, not the virtual name
+        // concrete registry id, not the virtual name. Work on a clone: the
+        // caller's request object survives untouched for a 429 failover
+        // re-route.
+        req = JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
         req.Model = modelId;
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
@@ -206,8 +214,9 @@ public sealed class AnthropicNativeClient
         if (!response.IsSuccessStatusCode)
         {
             var err = await response.Content.ReadAsStringAsync(ct);
-            throw new UpstreamException(response.StatusCode, err);
+            throw new UpstreamException(response.StatusCode, err, RetryAfter(response));
         }
+        var quota = HarvestQuota(response);
 
         int? input = null, output = null;
         string? stop = null;
@@ -244,12 +253,15 @@ public sealed class AnthropicNativeClient
             stop ??= r.StopReason;
             await onEvent(evt, r.Data);
         }
-        return (input, output, stop);
+        return (input, output, stop, quota);
     }
 
-    public async Task<(string Json, string? StopReason, int? Input, int? Output)> CompleteAsync(
+    public async Task<(string Json, string? StopReason, int? Input, int? Output, NativeQuota Quota)> CompleteAsync(
         AnthropicRequest req, string modelId, CancellationToken ct)
     {
+        // clone: the caller's request keeps its stream flag for a failover
+        // re-route (see StreamAsync)
+        req = JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
         req.Model = modelId;
         req.Stream = false;
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
@@ -260,10 +272,24 @@ public sealed class AnthropicNativeClient
         if (!response.IsSuccessStatusCode)
         {
             var err = await response.Content.ReadAsStringAsync(ct);
-            throw new UpstreamException(response.StatusCode, err);
+            throw new UpstreamException(response.StatusCode, err, RetryAfter(response));
         }
+        var quota = HarvestQuota(response);
         var body = await response.Content.ReadAsStringAsync(ct);
         var r = NativeRelay.RewriteCompletion(body, modelId);
-        return (r.Json, r.StopReason, r.Input, r.Output);
+        return (r.Json, r.StopReason, r.Input, r.Output, quota);
+    }
+
+    private static int? RetryAfter(HttpResponseMessage response) =>
+        response.Headers.RetryAfter?.Delta is { } d ? (int)Math.Ceiling(d.TotalSeconds) : null;
+
+    private static NativeQuota HarvestQuota(HttpResponseMessage response)
+    {
+        string? Get(string name) =>
+            response.Headers.TryGetValues(name, out var v) ? v.FirstOrDefault() : null;
+        return new NativeQuota(
+            Get("unified-5h-utilization"),
+            Get("unified-7d-utilization"),
+            Get("unified-overage-status"));
     }
 }
