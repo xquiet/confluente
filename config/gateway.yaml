@@ -16,4 +16,4 @@ classifier_subscription: off
 # Soft quota filter: max subscription-billed requests per model per rolling
 # 5-hour window (depletion estimate only). 0 = never filter; the 429
 # quarantine is the real backstop.
-subscription_quota_limit: 0
+subscription_quota_limit: 50
