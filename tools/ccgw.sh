@@ -55,6 +55,39 @@ ccglmflash() { _ccgw glm-5.3-flash "$@"; } # Z.ai flash (promo until 2026-09-09)
 cckimi()     { _ccgw kimi-k3 "$@"; }       # Kimi flagship
 ccqwenmax()  { _ccgw qwen3.8-max "$@"; }   # Qwen flagship (expensive — extreme jobs)
 
+# Subscription wrapper: Claude Code
+# authenticates with its own ~/.claude/.credentials.json OAuth token
+# (run `claude setup-token` once). The gateway accepts that bearer in
+# auth_mode: both and forwards it to the anthropic passthrough leg — no
+# ANTHROPIC_AUTH_TOKEN here, and any inherited one is neutralized.
+ccclaude() {
+    local base
+    base="$(sed -n 's/^bind:[[:space:]]*//p' "$_CCGW_CFG" | head -n1 | tr -d '\r')"
+    base="${base%/}"
+    [[ -n "$base" ]] || { echo "Cannot read bind from: $_CCGW_CFG"; return 1; }
+    curl -fsS --max-time 1 "$base/healthz" >/dev/null 2>&1 || {
+        echo "Gateway not running at $base — start: cd $_CCGW_ROOT && ./run.sh"
+        return 1
+    }
+
+    export ANTHROPIC_BASE_URL="$base"
+    unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
+
+    export ANTHROPIC_MODEL="auto"
+    export ANTHROPIC_SMALL_FAST_MODEL="auto"
+    # "auto" everywhere: two-driver routing decides per request — the
+    # subscription (zero marginal cost) until quota/429 says otherwise.
+    export ANTHROPIC_DEFAULT_OPUS_MODEL="auto"
+    export ANTHROPIC_DEFAULT_SONNET_MODEL="auto"
+    export ANTHROPIC_DEFAULT_HAIKU_MODEL="auto"
+    export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
+    export CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1
+    export CLAUDE_CODE_EFFORT_LEVEL="max"
+
+    command claude "$@"
+}
+ccsub() { ccclaude "$@"; }  # alias
+
 # Add more models with one line, e.g.:
 #   ccdeepgw() { _ccgw deepseek-v4-pro "$@"; }
 
@@ -65,6 +98,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     echo "  ccgw        two-driver routing ('auto' — cheapest capable model)"
     echo "  ccglm       glm-5.3       ccglmflash   glm-5.3-flash"
     echo "  cckimi      kimi-k3       ccqwenmax    qwen3.8-max"
+    echo "  ccclaude    Claude subscription (needs: claude setup-token)  alias: ccsub"
     echo
     echo "  in-session model switch: /model <id>"
 fi
