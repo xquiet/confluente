@@ -4,3 +4,12 @@ default_model: auto
 ledger_dir: ledger
 dry_run: false
 price_ttl_days: 7
+# Auth modes: static | subscription | both. A subscription client (claude
+# setup-token) sends its OAuth bearer instead of the static token; `both`
+# accepts either.
+auth_mode: both
+# Zero-cost ranking for subscription-billed models: auto | on | off.
+subscription_mode: auto
+# Classifier requests skip the subscription (tiny frequent calls shouldn't
+# burn quota).
+classifier_subscription: off

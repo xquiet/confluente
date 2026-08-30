@@ -89,12 +89,23 @@ app.MapPost("/v1/messages/count_tokens", async (HttpContext ctx) =>
 app.MapPost("/v1/messages", async (HttpContext ctx) =>
 {
     var ct = ctx.RequestAborted;
-    if (!IsAuthorized(ctx, cfg.Gateway.Token))
+    var clientBearer = ReadAuth(ctx);
+    if (!Auth.Check(cfg.Gateway.AuthMode, cfg.Gateway.Token, clientBearer))
     {
         ctx.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
-        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("authentication_error", "invalid gateway token"), ct);
+        var reason = cfg.Gateway.AuthMode switch
+        {
+            "static" => "invalid gateway token",
+            "subscription" => "missing or invalid subscription bearer",
+            _ => "invalid gateway token or subscription bearer"
+        };
+        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("authentication_error", reason), ct);
         return;
     }
+    var nativeHeaders = new NativeRequestHeaders(
+        ctx.Request.Headers["x-app"].ToString(),
+        ctx.Request.Headers["anthropic-beta"].ToString(),
+        ctx.Request.Headers["anthropic-version"].ToString());
 
     AnthropicRequest req;
     try { req = await ctx.Request.ReadFromJsonAsync<AnthropicRequest>(Json.Snake, ct) ?? throw new JsonException("empty body"); }
@@ -172,7 +183,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         return;
     }
 
-    var (apiKey, keySource) = Keys.Get(provider, modelDef, configDir);
+    var (apiKey, keySource) = ResolveUpstreamKey(provider, modelDef, configDir, clientBearer);
     if (apiKey.Length == 0)
     {
         ctx.Response.StatusCode = 529;
@@ -198,7 +209,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             var acc = new StringBuilder();
             if (provider.Wire == "anthropic")
             {
-                var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey);
+                var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders);
                 if (req.Stream == true)
                 {
                     var (upIn, upOut, upStop) = await native.StreamAsync(req, modelId, (n, d) =>
@@ -291,10 +302,10 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
 
         if (provider.Wire == "anthropic")
         {
-            // Z.ai native passthrough: the request is already Anthropic
+            // Anthropic-native passthrough: the request is already Anthropic
             // Messages format — re-serialize, relay upstream SSE verbatim
             // (model id rewritten), harvest real usage for the ledger.
-            var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey);
+            var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders);
             if (req.Stream == true)
             {
                 ctx.Response.StatusCode = (int)HttpStatusCode.OK;
@@ -494,12 +505,30 @@ static void CliForce(string dir, string model)
     Console.WriteLine($"pinned to '{model}' (clear with: force auto)");
 }
 
-static bool IsAuthorized(HttpContext ctx, string token)
+// Extracts the credential the client sent (Bearer … or x-api-key), if any.
+// The value is never logged — same invariant as provider keys.
+static string ReadAuth(HttpContext ctx)
 {
     var auth = ctx.Request.Headers.Authorization.ToString();
     var key = ctx.Request.Headers["x-api-key"].ToString();
-    var sent = auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? auth[7..] : key;
-    return sent == token;
+    return auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? auth[7..] : key;
+}
+
+// Upstream key selection: passthrough providers forward the client's OAuth
+// bearer (subscription billing); when the client sent none (static-token
+// session, auth: key mode), the provider's own key is the fallback.
+static (string Key, string Source) ResolveUpstreamKey(
+    ProviderDef provider, ModelDef modelDef, string configDir, string clientBearer)
+{
+    if (provider.Auth == "passthrough")
+    {
+        if (Auth.IsOAuthBearer(clientBearer)) return (clientBearer, "passthrough bearer");
+        var (key, source) = Keys.Get(provider, modelDef, configDir);
+        return key.Length > 0
+            ? (key, "passthrough fallback: " + source)
+            : ("", "no passthrough bearer and " + source);
+    }
+    return Keys.Get(provider, modelDef, configDir);
 }
 
 static object ErrorEnvelope(string type, string message) => new { type = "error", error = new { type, message } };

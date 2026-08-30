@@ -179,3 +179,37 @@
     cost_in: 2.0
     cost_out: 6.0
     cache_hit_in: 0.17
+
+# Claude models — subscription leg (auth: passthrough) or pay-as-you-go
+# (auth: key). Prices are the API-key rates; subscription: true marks the
+# entry eligible for zero-cost ranking in subscription mode. Caps are
+# provisional until fixture-tested against the real endpoints (spec §4.2).
+- id: claude-opus-5
+  provider: anthropic
+  context: 1000000
+  caps: [tool-use:reliable, thinking, vision, coding]
+  subscription: true
+  prices:
+    cost_in: 5.00
+    cost_out: 25.00
+    cache_hit_in: 0.50
+
+- id: claude-sonnet-5
+  provider: anthropic
+  context: 1000000
+  caps: [tool-use:reliable, thinking, vision, coding]
+  subscription: true
+  prices:
+    cost_in: 2.00
+    cost_out: 10.00
+    cache_hit_in: 0.20
+
+- id: claude-haiku-4-5
+  provider: anthropic
+  context: 200000
+  caps: [tool-use:basic, thinking, speed:fast]
+  subscription: true
+  prices:
+    cost_in: 1.00
+    cost_out: 5.00
+    cache_hit_in: 0.10

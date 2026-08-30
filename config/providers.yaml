@@ -43,3 +43,15 @@ openrouter:
   wire: openai
   key_env: OPENROUTER_API_KEY
   # key_file: ~/.secrets/openrouter.key   # alternative to key_env
+
+# Anthropic — subscription leg. auth: passthrough forwards the client's
+# OAuth bearer (claude setup-token) upstream, billing on the Claude
+# Pro/Max subscription; when the client sent no OAuth token the provider
+# key (ANTHROPIC_API_KEY) is the pay-as-you-go fallback. auth: key forces
+# API-key billing.
+anthropic:
+  api_base: https://api.anthropic.com
+  wire: anthropic
+  auth: passthrough
+  key_env: ANTHROPIC_API_KEY
+  # key_file: ~/.secrets/anthropic.key   # alternative to key_env

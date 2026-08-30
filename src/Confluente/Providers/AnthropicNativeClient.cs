@@ -135,6 +135,31 @@ public static class NativeRelay
             : null;
 }
 
+// Client headers picked off the incoming request and replayed upstream. Values are raw; the client applies
+// the defaults and the beta merge at construction.
+public sealed record NativeRequestHeaders(string? XApp, string? Beta, string? Version);
+
+// anthropic-beta merge: subscription tokens are rejected with 401 unless the
+// header carries oauth-2025-04-20; the Claude Code compatible set also
+// includes claude-code-20250219. Client values win, the two are appended
+// only when missing — pure and unit-testable.
+public static class BetaHeaders
+{
+    public const string OAuth = "oauth-2025-04-20";
+    public const string ClaudeCode = "claude-code-20250219";
+
+    public static string Merge(string? clientValue)
+    {
+        var values = new List<string>();
+        if (!string.IsNullOrWhiteSpace(clientValue))
+            values.AddRange(clientValue.Split(',').Select(v => v.Trim()).Where(v => v.Length > 0));
+        foreach (var must in new[] { ClaudeCode, OAuth })
+            if (!values.Contains(must, StringComparer.Ordinal))
+                values.Add(must);
+        return string.Join(",", values);
+    }
+}
+
 // Anthropic-native client: the incoming request is already Anthropic
 // Messages format, so this leg is a passthrough — re-serialize, POST to
 // {api_base}/v1/messages, relay the upstream SSE verbatim (model id
@@ -144,12 +169,27 @@ public sealed class AnthropicNativeClient
     private readonly HttpClient _http;
     private readonly string _apiBase;
     private readonly string _apiKey;
+    private readonly string _xApp;
+    private readonly string _beta;
+    private readonly string _version;
 
-    public AnthropicNativeClient(HttpClient http, string apiBase, string apiKey)
+    public AnthropicNativeClient(HttpClient http, string apiBase, string apiKey, NativeRequestHeaders? headers = null)
     {
         _http = http;
         _apiBase = apiBase;
         _apiKey = apiKey;
+        _xApp = string.IsNullOrWhiteSpace(headers?.XApp) ? "cli" : headers.XApp;
+        _beta = BetaHeaders.Merge(headers?.Beta);
+        _version = string.IsNullOrWhiteSpace(headers?.Version) ? "" : headers.Version;
+    }
+
+    private void ApplyHeaders(HttpRequestMessage request)
+    {
+        // x-app always goes upstream (the gateway presents as the Claude
+        // Code client); beta/version only when the client sent something.
+        request.Headers.TryAddWithoutValidation("x-app", _xApp);
+        if (_beta.Length > 0) request.Headers.TryAddWithoutValidation("anthropic-beta", _beta);
+        if (_version.Length > 0) request.Headers.TryAddWithoutValidation("anthropic-version", _version);
     }
 
     public async Task<(int? Input, int? Output, string? StopReason)> StreamAsync(
@@ -160,6 +200,7 @@ public sealed class AnthropicNativeClient
         req.Model = modelId;
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        ApplyHeaders(request);
         request.Content = new StringContent(JsonSerializer.Serialize(req, Json.Snake), Encoding.UTF8, "application/json");
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!response.IsSuccessStatusCode)
@@ -213,6 +254,7 @@ public sealed class AnthropicNativeClient
         req.Stream = false;
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        ApplyHeaders(request);
         request.Content = new StringContent(JsonSerializer.Serialize(req, Json.Snake), Encoding.UTF8, "application/json");
         using var response = await _http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)

@@ -11,12 +11,28 @@ public sealed class GatewaySettings
     public string LedgerDir { get; set; } = "ledger";
     public bool DryRun { get; set; }
     public int PriceTtlDays { get; set; } = 7;
+    // Auth modes:
+    //   static        — bearer must equal Token (exactly the old behavior)
+    //   subscription  — any OAuth bearer (sk-ant-oat01-…) is accepted and
+    //                    forwarded to passthrough providers
+    //   both          — accept either (default)
+    public string AuthMode { get; set; } = "both";
+    // Zero-cost ranking for subscription-billed models (S2): auto = on when
+    // the anthropic provider has auth: passthrough; on/off force.
+    public string SubscriptionMode { get; set; } = "auto";
+    // Classifier requests (query_source: auto_mode) skip the subscription by
+    // default — tiny frequent calls shouldn't burn quota.
+    public bool ClassifierSubscription { get; set; }
 }
 
 public sealed class ProviderDef
 {
     public string ApiBase { get; set; } = "";
     public string Wire { get; set; } = "openai";
+    // auth: key | passthrough. passthrough forwards the client's OAuth bearer
+    // upstream (subscription billing); the provider key (key_env/key_file)
+    // remains the fallback when the client sent no OAuth token.
+    public string Auth { get; set; } = "key";
     public string KeyEnv { get; set; } = "";
     public string KeyFile { get; set; } = ""; // optional: ~/.secrets/<name>.key
 }
@@ -66,6 +82,9 @@ public sealed class ModelDef
     //   requires_on rejects thinking:disabled with a 400 (same classifier
     //               treatment as always_on)
     public string Thinking { get; set; } = "flexible";
+    // Eligible for zero-cost ranking in subscription mode (S2); prices stay
+    // the pay-as-you-go rates for auth: key and for the ledger otherwise.
+    public bool Subscription { get; set; }
 }
 
 // Key material never lives in config files: `key_file` points at a text
