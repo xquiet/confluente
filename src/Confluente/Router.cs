@@ -101,6 +101,7 @@ public static class Router
         if (classifier) required.Add("tool-use:reliable");
         var needCtx = estPromptTokens + req.MaxTokens;
         var candidates = cfg.Models
+            .Where(m => !m.Disabled)
             .Where(m => m.Context >= needCtx)
             .Where(m => required.All(m.Caps.Contains))
             .Where(m => cfg.Providers.ContainsKey(m.Provider))

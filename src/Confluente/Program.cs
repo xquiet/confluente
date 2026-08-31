@@ -64,7 +64,7 @@ app.MapGet("/v1/models", () =>
     // context_window from the registry lets discovery-aware clients (Claude
     // Code with CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1) plan
     // auto-compact against the real window instead of assuming 200k.
-    var ctxById = cfg.Models.ToDictionary(m => m.Id, m => m.Context);
+    var ctxById = cfg.Models.Where(m => !m.Disabled).ToDictionary(m => m.Id, m => m.Context);
     var ids = new List<string> { "auto" };
     ids.AddRange(ctxById.Keys);
     var data = ids.Select(id => new Dictionary<string, object?>

@@ -166,6 +166,9 @@
   provider: qwen
   context: 1000000
   caps: [tool-use:basic, vision, thinking, speed:fast]
+  # Registered for the future, disabled today: never advertised nor
+  # auto-routed. Flip when it earns a seat (drop this line).
+  disabled: true
   prices:
     cost_in: 0.15
     cost_out: 0.47

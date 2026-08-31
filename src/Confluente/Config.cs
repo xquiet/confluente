@@ -89,6 +89,9 @@ public sealed class ModelDef
     // Eligible for zero-cost ranking in subscription mode (S2); prices stay
     // the pay-as-you-go rates for auth: key and for the ledger otherwise.
     public bool Subscription { get; set; }
+    // Registered but off: never advertised by /v1/models and never picked by
+    // the auto router. An explicit /model pin (or force CLI) still reaches it.
+    public bool Disabled { get; set; }
 }
 
 // Key material never lives in config files: `key_file` points at a text

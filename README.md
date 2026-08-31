@@ -63,6 +63,7 @@ source "$HOME/Workspace/experiments/confluente/tools/ccgw.sh"   # add this line 
 | `ccglm` | `glm-5.3` | Z.ai flagship pinned |
 | `ccglmflash` | `glm-5.3-flash` | Z.ai flash pinned (promo until 2026-09-09) |
 | `cckimi` | `kimi-k3` | Kimi flagship pinned |
+| `ccqwenflash` | `qwen3.7-flash` | cheap flat leg — stand-in during DeepSeek peak hours |
 | `ccqwenmax` | `qwen3.8-max` | Qwen flagship pinned (expensive — extreme jobs only) |
 
 What they do: read `bind`/`token` from `config/gateway.yaml` (no secret is

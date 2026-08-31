@@ -168,7 +168,7 @@ models:
     provider: qwen
     caps: [tool-use:reliable, vision, thinking]
   - id: qwen3.8-flash                # 1M ctx; rejects tool_choice tool/any (400)
-    provider: qwen
+    provider: qwen                    # disabled: true — registered, not advertised
     caps: [tool-use:basic, vision, thinking, speed:fast]
   - id: qwen3.8-max                  # 1M ctx; expensive — pin for extreme jobs
     provider: qwen

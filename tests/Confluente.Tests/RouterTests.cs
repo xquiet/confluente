@@ -141,6 +141,24 @@ public class RouterTests
     }
 
     [Fact]
+    public void DisabledModel_ExcludedFromAuto_ExplicitPinStillRoutes()
+    {
+        var cfg = Config();
+        cfg.Models.Add(new ModelDef { Id = "qwen3.8-flash", Provider = "qwen", Context = 1000000, CostIn = 0.01, CostOut = 0.02, Caps = new() { "tool-use:basic" }, Disabled = true });
+        cfg.Providers["qwen"] = new ProviderDef { ApiBase = "https://dashscope-intl.aliyuncs.com/apps/anthropic", Wire = "anthropic", KeyEnv = "DASHSCOPE_API_KEY" };
+
+        // Cheapest but disabled: auto must skip it.
+        var auto = Router.Route(Req(), cfg, Prices(cfg), null, 1000, out _);
+        Assert.NotNull(auto);
+        Assert.NotEqual("qwen3.8-flash", auto!.Model.Id);
+
+        // Explicit pin still reaches a disabled model.
+        var pin = Router.Route(Req(model: "qwen3.8-flash"), cfg, Prices(cfg), null, 1000, out _);
+        Assert.NotNull(pin);
+        Assert.Equal("qwen3.8-flash", pin!.Model.Id);
+    }
+
+    [Fact]
     public void PeakOffPeak_FlipsCheapest()
     {
         var cfg = new AppConfig
