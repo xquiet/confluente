@@ -33,14 +33,23 @@ public sealed class AnthropicRequest
     // cache_control), not a bare string — typed as JsonElement so both
     // shapes parse and the array passes through to the anthropic leg
     // verbatim (caught live 2026-08-28: string? → 400 malformed request).
+    // WhenWritingNull on the optionals: upstream Anthropic rejects explicit
+    // nulls ("tool_choice: Input should be an object", "system: Input should
+    // be a valid array") — absent fields must stay absent, not become null.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? System { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<AnthropicTool>? Tools { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? ToolChoice { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<string>? StopSequences { get; set; }
     // Claude Code permission classifiers (auto mode, subagent handoff review,
     // sandbox gates) mark their requests with query_source: "auto_mode".
     // Reliable discriminator — the model field is just the conversation model
-    // on third-party sessions.
+    // on third-party sessions. Client-internal extension: Program.cs nulls it
+    // after the classifier check so it never reaches any upstream.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? QuerySource { get; set; }
     // null = field absent. Classifier calls use the SDK's NON-streaming
     // create() (no stream field) and parse a JSON message; main-loop requests
@@ -49,7 +58,9 @@ public sealed class AnthropicRequest
     // mode was dying on.
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public bool? Stream { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? Thinking { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? Metadata { get; set; }
 }
 

@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Confluente.Providers;
 using Confluente.Wire;
 using Xunit;
@@ -69,5 +70,26 @@ public class NativeRelayTests
         Assert.Equal("end_turn", stop);
         Assert.Equal(7, input);
         Assert.Equal(31, output);
+    }
+
+    [Fact]
+    public void NormalizeToolChoice_StringBecomesObject_ObjectUntouched_AbsentStaysAbsent()
+    {
+        // Claude Code gateway mode sends the string shorthand; upstream
+        // Anthropic rejects it ("tool_choice: Input should be an object").
+        var req = new AnthropicRequest { ToolChoice = JsonSerializer.SerializeToElement("auto") };
+        NativeRelay.NormalizeToolChoice(req);
+        Assert.Equal("{\"type\":\"auto\"}", req.ToolChoice!.Value.GetRawText());
+
+        var obj = new AnthropicRequest
+        {
+            ToolChoice = JsonSerializer.SerializeToElement(new { type = "any", disable_parallel_tool_use = true })
+        };
+        NativeRelay.NormalizeToolChoice(obj);
+        Assert.Contains("disable_parallel_tool_use", obj.ToolChoice!.Value.GetRawText());
+
+        var none = new AnthropicRequest();
+        NativeRelay.NormalizeToolChoice(none);
+        Assert.Null(none.ToolChoice);
     }
 }

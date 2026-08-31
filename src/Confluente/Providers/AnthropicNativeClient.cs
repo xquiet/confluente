@@ -133,6 +133,16 @@ public static class NativeRelay
         e.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.Number
             ? v.GetInt32()
             : null;
+
+    // Claude Code in gateway mode sends tool_choice as the string shorthand
+    // ("auto"/"any"/"tool"/"none"); upstream Anthropic only accepts the
+    // object form ("tool_choice: Input should be an object"). Rewrite to
+    // {"type": "<value>"} — object values pass through untouched.
+    public static void NormalizeToolChoice(AnthropicRequest req)
+    {
+        if (req.ToolChoice is JsonElement e && e.ValueKind == JsonValueKind.String)
+            req.ToolChoice = JsonSerializer.SerializeToElement(new { type = e.GetString() }, Json.Snake);
+    }
 }
 
 // Client headers picked off the incoming request and replayed upstream. Values are raw; the client applies
@@ -205,6 +215,7 @@ public sealed class AnthropicNativeClient
         // caller's request object survives untouched for a 429 failover
         // re-route.
         req = JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
+        NativeRelay.NormalizeToolChoice(req);
         req.Model = modelId;
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
@@ -262,6 +273,7 @@ public sealed class AnthropicNativeClient
         // clone: the caller's request keeps its stream flag for a failover
         // re-route (see StreamAsync)
         req = JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
+        NativeRelay.NormalizeToolChoice(req);
         req.Model = modelId;
         req.Stream = false;
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");

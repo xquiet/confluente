@@ -124,6 +124,9 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     var pin = File.Exists(pinFile) ? File.ReadAllText(pinFile).Trim() : null;
     var effectivePin = pin ?? (cfg.Gateway.DefaultModel != "auto" ? cfg.Gateway.DefaultModel : null);
     var isClassifier = req.QuerySource == "auto_mode";
+    // query_source is a Claude Code client-internal marker, not an Anthropic
+    // field — consumed above, never forwarded upstream.
+    req.QuerySource = null;
     // Subscription zero-cost: on when configured; auto = the anthropic
     // provider has auth: passthrough; off = never (reserve quota for
     // claude.ai).

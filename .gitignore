@@ -10,3 +10,6 @@ obj/
 
 # logs
 *.log
+
+# Runtime request ledger (tokens/costs — data, not config)
+config/ledger/requests.jsonl
