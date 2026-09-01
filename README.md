@@ -9,7 +9,7 @@ gateway only emulates the Anthropic Messages API and routes.
 
 ## Requirements
 
-- .NET 8 SDK (`dotnet build` must work)
+- .NET 10 SDK (`dotnet build` must work)
 - API keys — never in config files, never logged. Two sources:
 
   - `key_file:` — a text file holding the bare key, conventionally under
