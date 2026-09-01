@@ -92,4 +92,42 @@ public class NativeRelayTests
         NativeRelay.NormalizeToolChoice(none);
         Assert.Null(none.ToolChoice);
     }
+
+    [Fact]
+    public void StripThinkingBlocks_RemovesClientSynthesizedThinking_KeepsOtherBlocks()
+    {
+        // Gateway-mode sessions record client-synthesized thinking blocks
+        // whose signatures upstream Anthropic rejects on replay.
+        var req = new AnthropicRequest
+        {
+            Messages = new()
+            {
+                new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("plain") },
+                new AnthropicMessage
+                {
+                    Role = "assistant",
+                    Content = JsonSerializer.SerializeToElement(new object[]
+                    {
+                        new { type = "text", text = "kept" },
+                        new { type = "thinking", thinking = "secret", signature = "fake" },
+                        new { type = "tool_use", id = "t1", name = "shell", input = new { } }
+                    })
+                }
+            }
+        };
+        NativeRelay.StripThinkingBlocks(req);
+        var kept = req.Messages[1].Content.EnumerateArray().Select(b => b.GetProperty("type").GetString()).ToArray();
+        Assert.Equal(new[] { "text", "tool_use" }, kept);
+        Assert.Equal("plain", req.Messages[0].Content.GetString()); // user content untouched
+
+        var clean = new AnthropicRequest
+        {
+            Messages = new()
+            {
+                new AnthropicMessage { Role = "assistant", Content = JsonSerializer.SerializeToElement(new[] { new { type = "text", text = "x" } }) }
+            }
+        };
+        NativeRelay.StripThinkingBlocks(clean);
+        Assert.Single(clean.Messages[0].Content.EnumerateArray()); // unchanged
+    }
 }

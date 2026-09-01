@@ -143,6 +143,26 @@ public static class NativeRelay
         if (req.ToolChoice is JsonElement e && e.ValueKind == JsonValueKind.String)
             req.ToolChoice = JsonSerializer.SerializeToElement(new { type = e.GetString() }, Json.Snake);
     }
+
+    // Assistant history from gateway-mode sessions carries client-
+    // synthesized thinking blocks; their signatures are client-generated,
+    // and upstream Anthropic validates signatures ("Invalid `signature` in
+    // `thinking` block"). Thinking is optional in history — strip it.
+    public static void StripThinkingBlocks(AnthropicRequest req)
+    {
+        foreach (var msg in req.Messages)
+        {
+            if (msg.Role != "assistant" || msg.Content.ValueKind != JsonValueKind.Array)
+                continue;
+            var blocks = msg.Content.EnumerateArray()
+                .Where(b => !(b.ValueKind == JsonValueKind.Object &&
+                              b.TryGetProperty("type", out var t) &&
+                              t.ValueKind == JsonValueKind.String && t.GetString() == "thinking"))
+                .ToArray();
+            if (blocks.Length != msg.Content.GetArrayLength())
+                msg.Content = JsonSerializer.SerializeToElement(blocks);
+        }
+    }
 }
 
 // Client headers picked off the incoming request and replayed upstream. Values are raw; the client applies
@@ -216,6 +236,7 @@ public sealed class AnthropicNativeClient
         // re-route.
         req = JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
         NativeRelay.NormalizeToolChoice(req);
+        NativeRelay.StripThinkingBlocks(req);
         req.Model = modelId;
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
@@ -274,6 +295,7 @@ public sealed class AnthropicNativeClient
         // re-route (see StreamAsync)
         req = JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
         NativeRelay.NormalizeToolChoice(req);
+        NativeRelay.StripThinkingBlocks(req);
         req.Model = modelId;
         req.Stream = false;
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
