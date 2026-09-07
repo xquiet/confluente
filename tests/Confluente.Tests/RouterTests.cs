@@ -159,6 +159,70 @@ public class RouterTests
     }
 
     [Fact]
+    public void QualityWeight_DividesCostScore()
+    {
+        var cfg = new AppConfig
+        {
+            Models = new List<ModelDef>
+            {
+                // Same price, higher quality: wins despite equal raw cost.
+                new() { Id = "pref", Provider = "zai", Context = 128000, CostIn = 0.30, CostOut = 1.00, Quality = 10 },
+                new() { Id = "plain", Provider = "kimi", Context = 128000, CostIn = 0.30, CostOut = 1.00 }
+            },
+            Providers = new()
+            {
+                ["zai"] = new ProviderDef { ApiBase = "https://api.z.ai/api/anthropic", KeyEnv = "ZAI_API_KEY" },
+                ["kimi"] = new ProviderDef { ApiBase = "https://api.moonshot.ai/v1", KeyEnv = "KIMI_API_KEY" }
+            }
+        };
+        var r = Router.Route(Req(), cfg, Prices(cfg), null, 1000, out _);
+        Assert.NotNull(r);
+        Assert.Equal("pref", r!.Model.Id);
+        // Ledger cost stays the real dollar estimate, not the adjusted score.
+        Assert.Equal(0.30 * 1000 / 1_000_000 + 1.00 * 64 / 1_000_000, r.Cost);
+    }
+
+    [Fact]
+    public void QualityWeight_OffPeakBeatsCheapFlat_PeakLosesToIt()
+    {
+        // The deepseek-vs-qwen shape: deepseek off-peak (0.22) with quality 10
+        // scores 0.022 and beats flat (0.03); at peak (0.44) it scores 0.044
+        // and loses.
+        var cfg = new AppConfig
+        {
+            Models = new List<ModelDef>
+            {
+                new()
+                {
+                    Id = "ds", Provider = "deepseek", Context = 1000000, Quality = 10,
+                    Prices = new PriceDef
+                    {
+                        CostIn = 0.44, CostOut = 1.32, OffPeakIn = 0.22, OffPeakOut = 0.66,
+                        PeakWindowsUtc = new() { new PeakWindowDef { Start = 1, End = 4 } }
+                    }
+                },
+                new() { Id = "flat", Provider = "qwen", Context = 1000000, CostIn = 0.03, CostOut = 0.13 }
+            },
+            Providers = new()
+            {
+                ["deepseek"] = new ProviderDef { ApiBase = "https://api.deepseek.com", KeyEnv = "DEEPSEEK_API_KEY" },
+                ["qwen"] = new ProviderDef { ApiBase = "https://dashscope-intl.aliyuncs.com/apps/anthropic", KeyEnv = "DASHSCOPE_API_KEY" }
+            }
+        };
+        var prices = Prices(cfg);
+
+        // Off-peak: ds scores 0.022 < flat 0.03.
+        var r1 = Router.Route(Req(), cfg, prices, null, 1000, out _, new DateTime(2026, 8, 26, 12, 0, 0, DateTimeKind.Utc));
+        Assert.NotNull(r1);
+        Assert.Equal("ds", r1!.Model.Id);
+
+        // Peak: ds scores 0.044 > flat 0.03.
+        var r2 = Router.Route(Req(), cfg, prices, null, 1000, out _, new DateTime(2026, 8, 24, 2, 30, 0, DateTimeKind.Utc));
+        Assert.NotNull(r2);
+        Assert.Equal("flat", r2!.Model.Id);
+    }
+
+    [Fact]
     public void PeakOffPeak_FlipsCheapest()
     {
         var cfg = new AppConfig

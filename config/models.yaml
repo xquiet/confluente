@@ -18,11 +18,18 @@
 #               treatment as always_on)
 # The openai wire doesn't map thinking, so the field only matters for the
 # anthropic-leg providers (zai, kimi, qwen).
+#
+# quality: preference weight in the cost driver (default 1.0). Ranking score
+# = cost / quality, so >1 lowers the model's effective cost. Deepseek gets
+# 10 — its off-peak rate then beats qwen/glm flash, while its peak rate
+# (2x the off-peak) still loses to them. A preference knob, not price data;
+# tune freely (spec §4.3).
 
 - id: deepseek-v4-flash
   provider: deepseek
   key_file: ~/.secrets/deepseekv4flash_mga_nightfall.key
   context: 1000000
+  quality: 10
   caps: [tool-use:basic, thinking, coding, speed:fast]
   prices:
     cost_in: 0.44          # peak cache-miss input
@@ -39,6 +46,7 @@
   provider: deepseek
   key_file: ~/.secrets/deepseekv4pro_mga_nightfall.key
   context: 1000000
+  quality: 10
   caps: [tool-use:reliable, thinking, coding]
   prices:
     cost_in: 1.32
@@ -55,6 +63,7 @@
   provider: deepseek
   key_file: ~/.secrets/deepseekv4flash_mga_nightfall.key
   context: 1000000
+  quality: 10
   caps: [tool-use:basic, vision, thinking, coding, speed:fast]
   prices:
     cost_in: 0.44

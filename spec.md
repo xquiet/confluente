@@ -5,6 +5,8 @@
 Local inference (Ollama / llama.cpp) deferred to phase 2.
 **Drivers:** exactly two — **API cost** and **model capability**. Nothing else
 ranks models. (Complexity estimation feeds the capability filter, §4.7.)
+The cost score carries a per-model **quality weight** — a preference knob that
+scales a model's effective cost, not a third driver.
 
 ---
 
@@ -30,7 +32,8 @@ and the user's three cloud providers, with a strict division of labor:
 **Design invariant:** routing has exactly two drivers. Operational inputs
 (backend health, key validity, price data) are *filters*: they remove
 candidates, they never rank them. Forcing is an explicit user decision, not a
-driver.
+driver. A model's `quality` weight is part of the cost driver itself: it
+divides the cost score (§4.3), never ranks separately.
 
 ## 2. Feasibility — Yes
 
@@ -240,8 +243,14 @@ skipped (that is a capability downgrade, not a route change).
 **Driver 2 — cost (scalar rank), from the price store.**
 
 ```
-score = cost_in × est_prompt_tokens/1M + cost_out × max_tokens/1M
+score = (cost_in × est_prompt_tokens/1M + cost_out × max_tokens/1M) / quality
 ```
+
+`quality` is a registry-level preference weight (default 1.0): higher values
+lower the effective cost. It is a knob, not price data — the price store never
+carries it. Seeded in models.yaml; tune freely. (E.g. deepseek quality 10
+makes its off-peak rate beat the cheaper flat-rate models while its peak rate
+still loses to them.)
 
 Pick the minimum; ties go to the larger context window. Decision + all
 runners-up logged with route reason (`forced | cheapest | capability |

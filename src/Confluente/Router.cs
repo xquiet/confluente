@@ -61,7 +61,8 @@ public static class Capabilities
 }
 
 // Exactly two drivers: capability (binary filter), then cost (scalar rank).
-// Cost uses the time-aware rate from the price store (peak/off-peak/flat).
+// Cost uses the time-aware rate from the price store (peak/off-peak/flat),
+// divided by the model's quality weight — a preference knob, not price data.
 // Health/key state are filters in the handler, never here. Forcing bypasses
 // both drivers by design (spec §4.3).
 public static class Router
@@ -121,15 +122,19 @@ public static class Router
                 var rate = prices.Entries.TryGetValue(m.Id, out var e)
                     ? e.RateAt(now)
                     : (CostIn: double.MaxValue, CostOut: double.MaxValue, Tier: "flat");
+                // Real cost (ledger/RouteResult) vs quality-adjusted score (rank).
+                // Quality floor keeps a 0/negative weight from exploding the score.
+                var q = m.Quality > 0.01 ? m.Quality : 0.01;
+                var cost = subBilled ? 0.0
+                    : rate.CostIn == double.MaxValue ? double.MaxValue
+                    : rate.CostIn * estPromptTokens / 1_000_000 + rate.CostOut * req.MaxTokens / 1_000_000;
                 return (Model: m, Billed: subBilled, Tier: rate.Tier,
-                    Cost: subBilled ? 0.0
-                        : rate.CostIn == double.MaxValue ? double.MaxValue
-                        : rate.CostIn * estPromptTokens / 1_000_000 + rate.CostOut * req.MaxTokens / 1_000_000);
+                    Real: cost, Score: cost == double.MaxValue ? double.MaxValue : cost / q);
             })
-            .OrderBy(x => x.Cost)
+            .OrderBy(x => x.Score)
             .ThenByDescending(x => x.Model.Context)
             .First();
-        if (best.Cost == double.MaxValue)
+        if (best.Score == double.MaxValue)
         {
             diag = "no price data for any candidate model";
             return null;
@@ -139,7 +144,7 @@ public static class Router
             Model = best.Model,
             Provider = cfg.Providers[best.Model.Provider],
             Reason = "cheapest",
-            Cost = best.Cost,
+            Cost = best.Real,
             EstPromptTokens = estPromptTokens,
             PriceTier = best.Tier,
             Classifier = classifier,

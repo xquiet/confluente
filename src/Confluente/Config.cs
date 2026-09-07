@@ -86,6 +86,11 @@ public sealed class ModelDef
     //   requires_on rejects thinking:disabled with a 400 (same classifier
     //               treatment as always_on)
     public string Thinking { get; set; } = "flexible";
+    // Quality weight in the cost driver (§4.3): ranking score = cost / quality.
+    // Default 1.0 = no adjustment; higher values prefer the model (its effective
+    // cost shrinks). A preference knob, not price data — lives in the registry,
+    // never the price store.
+    public double Quality { get; set; } = 1.0;
     // Eligible for zero-cost ranking in subscription mode (S2); prices stay
     // the pay-as-you-go rates for auth: key and for the ledger otherwise.
     public bool Subscription { get; set; }
