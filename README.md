@@ -200,8 +200,18 @@ wire compatibility, operations — is built with MkDocs from `docs/`:
 
 ```sh
 pip install -r docs/requirements.txt
-mkdocs serve      # http://127.0.0.1:8000
+mkdocs serve                 # preview at http://127.0.0.1:8000
+mkdocs build --strict        # build to site/; fails on a broken internal link
 ```
+
+Publishing is manual — copy `site/` to the web root:
+
+```sh
+mkdocs build --strict
+rsync -a --delete site/ user@host:/var/www/confluente/
+```
+
+Set `site_url` in `mkdocs.yml` and `docs/CNAME` to the real domain first.
 
 ## Contributing
 

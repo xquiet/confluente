@@ -8,9 +8,9 @@
 
 ## Build from source
 
+From a checkout of the repository:
+
 ```sh
-git clone https://github.com/xquiet/confluente
-cd confluente
 dotnet build
 ```
 
