@@ -28,6 +28,8 @@ auth_mode: both
 subscription_mode: auto
 classifier_subscription: off
 subscription_quota_limit: 50
+provider_failure_limit: 3
+provider_quarantine_seconds: 60
 ```
 
 ### `bind`
@@ -72,6 +74,15 @@ Whether permission-classifier requests may use the subscription. Default `off`
 ### `subscription_quota_limit`
 Maximum subscription-billed requests per model per rolling five hours. `0`
 disables the soft filter; the 429 quarantine remains the real backstop.
+
+### `provider_failure_limit`
+Consecutive upstream errors tolerated per provider before the router skips
+every model it serves for a cooldown. Default `3`; `0` disables the quarantine
+(each failing request still fails over to another provider once).
+
+### `provider_quarantine_seconds`
+Provider quarantine cooldown in seconds, used when the upstream sent no
+`Retry-After`. Default `60`.
 
 ## providers.yaml
 

@@ -147,7 +147,12 @@ public static class Router
     /// True for permission-classifier requests, which additionally require the
     /// reliable tool-use tier.
     /// </param>
-    /// <param name="exclude">Model ids to skip — currently the 429-quarantined set.</param>
+    /// <param name="exclude">Model ids to skip — the 429-quarantined set.</param>
+    /// <param name="excludeProviders">
+    /// Provider names to skip entirely — provider-quarantined after repeated
+    /// upstream errors, plus the provider that just failed this request on a
+    /// failover attempt. Null skips none.
+    /// </param>
     /// <param name="subscriptionZeroCost">
     /// When true, subscription-eligible models rank at zero cost.
     /// </param>
@@ -158,7 +163,8 @@ public static class Router
     /// <returns>The chosen route, or null when nothing qualifies.</returns>
     public static RouteResult? Route(AnthropicRequest req, AppConfig cfg, PriceStore prices, string? pin,
         int estPromptTokens, out string diag, DateTime? utcNow = null, bool classifier = false,
-        HashSet<string>? exclude = null, bool subscriptionZeroCost = false, bool classifierSkipSubscription = true)
+        HashSet<string>? exclude = null, HashSet<string>? excludeProviders = null,
+        bool subscriptionZeroCost = false, bool classifierSkipSubscription = true)
     {
         diag = "";
         var now = utcNow ?? DateTime.UtcNow;
@@ -196,6 +202,7 @@ public static class Router
             .Where(m => required.All(m.Caps.Contains))
             .Where(m => cfg.Providers.ContainsKey(m.Provider))
             .Where(m => exclude == null || !exclude.Contains(m.Id))
+            .Where(m => excludeProviders == null || !excludeProviders.Contains(m.Provider))
             .ToList();
         if (candidates.Count == 0)
         {

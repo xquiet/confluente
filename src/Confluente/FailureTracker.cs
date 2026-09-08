@@ -1,0 +1,91 @@
+// SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+namespace Confluente;
+
+/// <summary>
+/// Provider-level failure quarantine. After a provider answers N consecutive
+/// upstream errors, the router skips every model it serves until the cooldown
+/// elapses.
+/// </summary>
+/// <remarks>
+/// Complements the per-model 429 quarantine in <see cref="QuotaTracker"/>,
+/// which is keyed on a model throttling itself. This one catches a provider
+/// that is broadly sick — an outage, a revoked key, a bad endpoint — where
+/// retrying each of its models in turn would just burn requests. A success
+/// resets the streak; the cooldown honors <c>Retry-After</c> when the upstream
+/// sent one. State is runtime-only and dies with the process.
+/// </remarks>
+public sealed class FailureTracker
+{
+    private readonly int _limit;
+    private readonly int _quarantineSeconds;
+    private readonly Dictionary<string, int> _consecutive = new();
+    private readonly Dictionary<string, DateTime> _quarantineUntil = new();
+
+    /// <summary>
+    /// Creates the tracker.
+    /// </summary>
+    /// <param name="limit">
+    /// Consecutive upstream errors tolerated per provider before quarantine.
+    /// <c>0</c> disables tracking entirely.
+    /// </param>
+    /// <param name="quarantineSeconds">
+    /// Cooldown length when the upstream sent no <c>Retry-After</c>.
+    /// </param>
+    public FailureTracker(int limit, int quarantineSeconds = 60)
+    {
+        _limit = limit;
+        _quarantineSeconds = Math.Max(1, quarantineSeconds);
+    }
+
+    /// <summary>
+    /// Counts one upstream error against <paramref name="provider"/>. The
+    /// <c>limit</c>-th consecutive error benches the provider for the
+    /// cooldown — <paramref name="retryAfterSeconds"/> when given, else the
+    /// configured default.
+    /// </summary>
+    public void RecordFailure(string provider, DateTime now, int? retryAfterSeconds = null)
+    {
+        if (_limit <= 0) return;
+        lock (_consecutive)
+        {
+            var n = _consecutive.GetValueOrDefault(provider) + 1;
+            if (n >= _limit)
+            {
+                _consecutive.Remove(provider);
+                _quarantineUntil[provider] = now.AddSeconds(Math.Max(1, retryAfterSeconds ?? _quarantineSeconds));
+            }
+            else
+            {
+                _consecutive[provider] = n;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Resets the provider's error streak after a request it served.
+    /// </summary>
+    public void RecordSuccess(string provider)
+    {
+        if (_limit <= 0) return;
+        lock (_consecutive)
+            _consecutive.Remove(provider);
+    }
+
+    /// <summary>True while <paramref name="provider"/> is benched.</summary>
+    public bool IsQuarantined(string provider, DateTime now) =>
+        _quarantineUntil.TryGetValue(provider, out var until) && now < until;
+
+    /// <summary>
+    /// The currently quarantined provider names — merged with the per-model
+    /// exclusion set before the router runs.
+    /// </summary>
+    public HashSet<string> QuarantinedProviders(DateTime now)
+    {
+        var names = new HashSet<string>();
+        foreach (var (provider, until) in _quarantineUntil)
+            if (now < until) names.Add(provider);
+        return names;
+    }
+}

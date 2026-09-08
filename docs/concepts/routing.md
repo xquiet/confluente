@@ -30,8 +30,10 @@ objects — a property that is itself an object, or an array whose items are.
 Two further filters apply alongside the capability check:
 
 - **Context window** — `model.context >= estimated_prompt + max_tokens`.
-- **Exclusions** — models currently quarantined after an upstream 429, and
-  models marked `disabled: true`.
+- **Exclusions** — models currently quarantined after an upstream 429, models
+  marked `disabled: true`, and every model served by a provider that is
+  currently quarantined or just failed this request. Exclusion never applies
+  to a forced model; a pin is a decision the user already made.
 
 If nothing survives, the gateway returns 529 with a diagnostic naming the
 requirements and the context size it could not satisfy.
