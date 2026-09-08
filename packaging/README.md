@@ -1,0 +1,84 @@
+<!--
+SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Packaging
+
+RPM packaging. The spec lives at the repository root
+as `confluente.spec`; the helper files it installs live here.
+
+| File | Installed as |
+|---|---|
+| `confluente.sh` | `/usr/bin/confluente` |
+| `confluente.service` | `/usr/lib/systemd/user/confluente.service` |
+
+## Building
+
+The build has no network access, so the one NuGet dependency is vendored as a
+second source and restored from a local feed.
+
+```sh
+# 1. Source tarball
+V=0.4.0
+tar --exclude-vcs --exclude='*/bin' --exclude='*/obj' \
+    --exclude='./site' --exclude='./config/ledger' \
+    --transform="s,^\.,confluente-$V," \
+    -czf ~/rpmbuild/SOURCES/confluente-$V.tar.gz .
+
+# 2. Vendored dependency — from the local NuGet cache, or downloaded
+cp ~/.nuget/packages/yamldotnet/16.1.3/yamldotnet.16.1.3.nupkg ~/rpmbuild/SOURCES/
+# or:
+# curl -L https://www.nuget.org/api/v2/package/YamlDotNet/16.1.3 \
+#      -o ~/rpmbuild/SOURCES/yamldotnet.16.1.3.nupkg
+
+# 3. SRPM, then the binary package
+cp confluente.spec ~/rpmbuild/SPECS/
+rpmbuild -ba ~/rpmbuild/SPECS/confluente.spec
+rpmlint ~/rpmbuild/RPMS/x86_64/confluente-$V-1.*.x86_64.rpm
+```
+
+Bumping the YamlDotNet version means updating three places in step: the
+`PackageReference` in `src/Confluente/Confluente.csproj`, the
+`%global yamldotnet_ver` in the spec, and the vendored `.nupkg`.
+
+## Layout decisions
+
+**`/usr/lib/confluente`, not `/usr/lib64`.** The payload is managed IL and
+architecture-independent. This is what the .NET packages themselves do.
+rpmlint's `hardcoded-library-path` warning is expected here.
+
+**A user unit, not a system one.** The gateway reads provider API key files
+from the user's home directory and writes its request ledger. Running it as a
+system service would mean either a system-wide key store or a service that
+cannot read its own credentials.
+
+```sh
+systemctl --user enable --now confluente
+sudo loginctl enable-linger "$USER"   # to survive logout
+```
+
+**`/etc/confluente` is a skeleton, not the live config.** The launcher copies
+it into `~/.config/confluente` on first run and never overwrites afterwards, so
+a package upgrade cannot clobber a tuned configuration. The gateway needs to
+write into its config directory (the ledger, the `.force` pin), which `/etc`
+should not permit.
+
+The packaged YAML contains no key material — it names a `key_file` path or an
+environment variable, never a value — so it is safe as a world-readable
+`%config(noreplace)`.
+
+## Expected rpmlint warnings
+
+| Warning | Why |
+|---|---|
+| `only-non-binary-in-usr-lib`, `no-binary` | Managed IL; there is no ELF payload |
+| `hardcoded-library-path` | Deliberate, per the layout note above |
+| `no-signature`, `no-packager-tag`, `no-changelogname-tag` | Added by the build system at submission |
+
+Zero errors is the gate.
+
+## Submission
+
+The spec carries no `%changelog` section; add one if your distribution requires
+it.
