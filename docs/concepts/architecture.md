@@ -78,12 +78,20 @@ for safety". See [Classifier requests](classifier.md).
 
 ## Failure handling
 
-- **Upstream 429 on the anthropic leg** — the model is quarantined for
-  `Retry-After` seconds and the router runs again, excluding it. Exactly one
-  retry. Quarantine is per *model*, not per provider: Opus can throttle while
-  Haiku keeps working.
-- **Any other upstream error** — mapped to a client error. If the response has
-  not started, as a JSON envelope; if it has, as an SSE `error` event.
+- **Any upstream error that is not a 400** — the failed provider takes a
+  strike and the router runs again immediately, excluding that provider.
+  Exactly one retry; the next-cheapest (or next-most-capable) candidate
+  surviving the re-filter serves the request. A 400 stays terminal: it is a
+  request-shape problem, and replaying it against every provider would only
+  re-bill it.
+- **Repeated failures from one provider** — after
+  `provider_failure_limit` consecutive upstream errors (default 3), every
+  model the provider serves is excluded for a cooldown
+  (`provider_quarantine_seconds`, default 60, or `Retry-After` when the
+  upstream sent one). A success resets the streak. State is runtime-only.
+- **Upstream 429 on the anthropic leg** — additionally quarantines the model
+  for `Retry-After` seconds. Quarantine is per *model*, not per provider:
+  Opus can throttle while Haiku keeps working.
 - **No usable model** — 529 `overloaded_error` with a diagnostic naming what
   was required and what was missing.
 - **Missing key** — 529 naming the key file or environment variable. Never a

@@ -81,6 +81,20 @@ public sealed class GatewaySettings
     /// the per-model 429 quarantine remains the real backstop.
     /// </summary>
     public int SubscriptionQuotaLimit { get; set; }
+
+    /// <summary>
+    /// Provider quarantine threshold: consecutive upstream errors tolerated
+    /// per provider before the router skips every model it serves for a
+    /// cooldown. <c>0</c> disables the quarantine (each failing request still
+    /// fails over to another provider once).
+    /// </summary>
+    public int ProviderFailureLimit { get; set; } = 3;
+
+    /// <summary>
+    /// Provider quarantine cooldown in seconds, used when the upstream sent no
+    /// <c>Retry-After</c>.
+    /// </summary>
+    public int ProviderQuarantineSeconds { get; set; } = 60;
 }
 
 /// <summary>

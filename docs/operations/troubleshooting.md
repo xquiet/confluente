@@ -52,6 +52,15 @@ Check, in order:
 4. Is it `disabled: true`?
 5. Is it quarantined right now after a 429? Wait for `Retry-After`, or check
    `failovers` in recent ledger entries.
+6. Is its **provider** quarantined? After `provider_failure_limit` consecutive
+   upstream errors from one provider, every model it serves is skipped for
+   `provider_quarantine_seconds`. When every provider has failed recently,
+   this 529 is the symptom — recent ledger lines with `failovers` populated
+   and a provider you cannot pin the failure to confirm it.
+
+A 400 from upstream does *not* fail over — it is treated as a request-shape
+problem and surfaces as an error instead of being replayed against every
+provider.
 
 The context number is `estimated_prompt + max_tokens` — a large `max_tokens`
 can push a request past a window the prompt alone fits in comfortably.

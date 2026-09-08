@@ -268,4 +268,38 @@ public class RouterTests
         Assert.Equal("flat", r2!.Model.Id);
         Assert.Equal("flat", r2.PriceTier);
     }
+
+    [Fact]
+    public void ExcludedProvider_RoutesToNextCheapest()
+    {
+        var cfg = Config();
+        // deepseek is cheapest with no tools — excluding its provider must
+        // re-rank among the survivors and pick the next one
+        var r = Router.Route(Req(), cfg, Prices(cfg), null, 1000, out _,
+            excludeProviders: new HashSet<string> { "deepseek" });
+        Assert.NotNull(r);
+        Assert.Equal("glm-5.2", r!.Model.Id);
+    }
+
+    [Fact]
+    public void AllProvidersExcluded_NoRoute()
+    {
+        var cfg = Config();
+        var r = Router.Route(Req(), cfg, Prices(cfg), null, 1000, out var diag,
+            excludeProviders: new HashSet<string> { "deepseek", "zai", "kimi" });
+        Assert.Null(r);
+        Assert.Contains("no model satisfies", diag);
+    }
+
+    [Fact]
+    public void ExcludedProvider_ExplicitPinStillRoutes()
+    {
+        var cfg = Config();
+        // a forced model is the user's decision: provider exclusion never
+        // applies to it, only to the two-driver candidate filter
+        var r = Router.Route(Req(model: "deepseek-chat"), cfg, Prices(cfg), null, 1000, out _,
+            excludeProviders: new HashSet<string> { "deepseek" });
+        Assert.NotNull(r);
+        Assert.Equal("deepseek-chat", r!.Model.Id);
+    }
 }

@@ -1,0 +1,77 @@
+// SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
+using Confluente;
+using Xunit;
+
+namespace Confluente.Tests;
+
+public class FailureTrackerTests
+{
+    private static readonly DateTime T0 = new(2026, 9, 8, 12, 0, 0, DateTimeKind.Utc);
+
+    [Fact]
+    public void QuarantinesAfterLimitConsecutiveFailures()
+    {
+        var t = new FailureTracker(3, 60);
+        t.RecordFailure("deepseek", T0);
+        t.RecordFailure("deepseek", T0.AddSeconds(1));
+        Assert.False(t.IsQuarantined("deepseek", T0.AddSeconds(2)));
+        t.RecordFailure("deepseek", T0.AddSeconds(3));
+        Assert.True(t.IsQuarantined("deepseek", T0.AddSeconds(4)));
+        Assert.Contains("deepseek", t.QuarantinedProviders(T0.AddSeconds(4)));
+    }
+
+    [Fact]
+    public void QuarantineExpiresAfterCooldown()
+    {
+        var t = new FailureTracker(2, 30);
+        t.RecordFailure("zai", T0);
+        t.RecordFailure("zai", T0.AddSeconds(1));
+        Assert.True(t.IsQuarantined("zai", T0.AddSeconds(29)));
+        Assert.False(t.IsQuarantined("zai", T0.AddSeconds(31)));
+    }
+
+    [Fact]
+    public void SuccessResetsStreak()
+    {
+        var t = new FailureTracker(2, 60);
+        t.RecordFailure("kimi", T0);
+        t.RecordSuccess("kimi");
+        t.RecordFailure("kimi", T0.AddSeconds(1));
+        // streak back at 1: a second strike would quarantine, one does not
+        Assert.False(t.IsQuarantined("kimi", T0.AddSeconds(2)));
+    }
+
+    [Fact]
+    public void HonorsRetryAfterOverDefault()
+    {
+        var t = new FailureTracker(1, 60);
+        t.RecordFailure("qwen", T0, retryAfterSeconds: 10);
+        Assert.True(t.IsQuarantined("qwen", T0.AddSeconds(9)));
+        Assert.False(t.IsQuarantined("qwen", T0.AddSeconds(11)));
+    }
+
+    [Fact]
+    public void LimitZeroDisablesTracking()
+    {
+        var t = new FailureTracker(0, 60);
+        t.RecordFailure("openrouter", T0);
+        t.RecordFailure("openrouter", T0);
+        Assert.False(t.IsQuarantined("openrouter", T0));
+        Assert.Empty(t.QuarantinedProviders(T0));
+    }
+
+    [Fact]
+    public void StreaksArePerProvider()
+    {
+        var t = new FailureTracker(2, 60);
+        t.RecordFailure("deepseek", T0);
+        t.RecordFailure("zai", T0);
+        Assert.False(t.IsQuarantined("deepseek", T0.AddSeconds(1)));
+        Assert.False(t.IsQuarantined("zai", T0.AddSeconds(1)));
+        t.RecordFailure("zai", T0.AddSeconds(2));
+        Assert.True(t.IsQuarantined("zai", T0.AddSeconds(3)));
+        Assert.False(t.IsQuarantined("deepseek", T0.AddSeconds(3)));
+    }
+}

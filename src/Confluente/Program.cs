@@ -58,6 +58,7 @@ var ledgerDir = Path.IsPathRooted(cfg.Gateway.LedgerDir)
     : Path.GetFullPath(Path.Combine(configDir, cfg.Gateway.LedgerDir));
 var ledger = new Ledger(ledgerDir);
 var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimit);
+var failureTracker = new FailureTracker(cfg.Gateway.ProviderFailureLimit, cfg.Gateway.ProviderQuarantineSeconds);
 var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok", version = AppVersion() }));
@@ -141,15 +142,20 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     };
     var started = DateTime.UtcNow;
     var failovers = new List<string>();
+    var failedProviders = new HashSet<string>();
 
-    // Two attempts: the first route, and — on an upstream 429 from the
-    // anthropic leg — a failover route excluding the quarantined model
-    // (spec §4.5: re-run the two-driver filter, caps never dropped).
+    // Two attempts: the first route, and — on an upstream error that is not
+    // a client-shape problem — a failover route excluding the failed
+    // provider (spec §4.5: re-run the two-driver filter, caps never dropped;
+    // next-cheapest or next-most-capable survives the re-filter).
     for (var attempt = 0; attempt < 2; attempt++)
     {
+        var now = DateTime.UtcNow;
+        var excludedProviders = new HashSet<string>(failureTracker.QuarantinedProviders(now));
+        excludedProviders.UnionWith(failedProviders);
         var routed = Router.Route(req, cfg, prices, effectivePin, est, out var diag, classifier: isClassifier,
-            exclude: quotaTracker.QuarantinedIds(DateTime.UtcNow), subscriptionZeroCost: subZero,
-            classifierSkipSubscription: !cfg.Gateway.ClassifierSubscription);
+            exclude: quotaTracker.QuarantinedIds(now), excludeProviders: excludedProviders,
+            subscriptionZeroCost: subZero, classifierSkipSubscription: !cfg.Gateway.ClassifierSubscription);
         if (routed == null)
         {
             ctx.Response.StatusCode = 529;
@@ -222,14 +228,41 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         {
             await RunAttempt(ctx, ct, req, routed, provider, modelDef, modelId, apiKey, keySource,
                 oauthPassthrough, http, nativeHeaders, ledger, quotaTracker, failovers, started, isClassifier);
+            failureTracker.RecordSuccess(modelDef.Provider);
             return;
         }
         catch (UpstreamException ex) when (attempt == 0 && ex.Status == HttpStatusCode.TooManyRequests && provider.Wire == "anthropic")
         {
             // Per-model quarantine (not per-provider: Opus throttles while
-            // Haiku keeps working), honoring Retry-After.
+            // Haiku keeps working), honoring Retry-After. The provider also
+            // takes a strike — a 429 here is still provider-level strain.
             quotaTracker.Quarantine(modelId, DateTime.UtcNow, ex.RetryAfterSeconds ?? 60);
+            failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
             failovers.Add(modelId);
+            failedProviders.Add(modelDef.Provider);
+        }
+        catch (UpstreamException ex) when (attempt == 0 && ex.Status != HttpStatusCode.BadRequest && !ctx.Response.HasStarted)
+        {
+            // Provider-level failure: strike it and re-route around it once.
+            // A 400 stays terminal — that is a request-shape problem, and
+            // replaying it against every provider would only re-bill it.
+            failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
+            failovers.Add(modelId);
+            failedProviders.Add(modelDef.Provider);
+        }
+        catch (UpstreamException ex) when (attempt == 0 && ex.Status != HttpStatusCode.BadRequest)
+        {
+            // The response is already streaming — too late to re-route
+            // without corrupting the event sequence. Still strike the
+            // provider, then end the stream with an error event.
+            failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
+            failovers.Add(modelId);
+            var (sStatus, sType) = MapUpstream(ex.Status);
+            var errSse = new SseWriter(ctx.Response.Body);
+            await errSse.EventAsync("error", JsonSerializer.Serialize(ErrorEnvelope(sType,
+                $"upstream {modelDef.Provider} {(int)ex.Status}: {Truncate(ex.Body, 300)}"), Json.Snake), CancellationToken.None);
+            await errSse.DisposeAsync();
+            return;
         }
         catch (UpstreamException ex)
         {
@@ -557,18 +590,36 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         var client = new OpenAiCompatClient(http, provider.ApiBase, apiKey);
         if (req.Stream == true)
         {
-            ctx.Response.StatusCode = (int)HttpStatusCode.OK;
-            ctx.Response.ContentType = "text/event-stream";
-            ctx.Response.Headers.CacheControl = "no-cache";
+            // Lazy start: nothing is written to the client until the upstream
+            // accepted the request. StreamChatAsync throws on a non-success
+            // status before the first chunk, so a failing provider never sees
+            // a half-open stream — the handler can still fail over cleanly.
             var sse = new SseWriter(ctx.Response.Body);
             var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
-            await relay.StartAsync(inputTokens, ct);
-            await client.StreamChatAsync(chat, chunk =>
+            var streamStarted = false;
+            await client.StreamChatAsync(chat, async chunk =>
             {
+                if (!streamStarted)
+                {
+                    ctx.Response.StatusCode = (int)HttpStatusCode.OK;
+                    ctx.Response.ContentType = "text/event-stream";
+                    ctx.Response.Headers.CacheControl = "no-cache";
+                    await relay.StartAsync(inputTokens, ct);
+                    streamStarted = true;
+                }
                 if (chunk.CompletionTokens is int c2) outputTokens = c2;
                 if (chunk.FinishReason is string fr) finishReason = fr;
-                return relay.ChunkAsync(chunk, ct);
+                await relay.ChunkAsync(chunk, ct);
             }, ct);
+            // an empty stream still needs the opening event for the sequence
+            // to be valid — start it here before finishing
+            if (!streamStarted)
+            {
+                ctx.Response.StatusCode = (int)HttpStatusCode.OK;
+                ctx.Response.ContentType = "text/event-stream";
+                ctx.Response.Headers.CacheControl = "no-cache";
+                await relay.StartAsync(inputTokens, ct);
+            }
             await relay.FinishAsync(finishReason, outputTokens, ct);
             await sse.DisposeAsync();
         }

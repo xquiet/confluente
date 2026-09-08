@@ -17,3 +17,10 @@ classifier_subscription: off
 # 5-hour window (depletion estimate only). 0 = never filter; the 429
 # quarantine is the real backstop.
 subscription_quota_limit: 50
+# Provider quarantine: after this many consecutive upstream errors from one
+# provider, route around every model it serves until the cooldown elapses
+# (each failing request also fails over to another provider once, before the
+# quarantine ever trips). 0 = never quarantine providers.
+provider_failure_limit: 3
+# Cooldown seconds, used when the upstream sent no Retry-After.
+provider_quarantine_seconds: 60
