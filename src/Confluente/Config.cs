@@ -1,112 +1,288 @@
+// SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
 namespace Confluente;
 
+/// <summary>
+/// Gateway-wide settings, deserialized from <c>config/gateway.yaml</c>.
+/// </summary>
 public sealed class GatewaySettings
 {
+    /// <summary>
+    /// Listen address. Defaults to loopback — a non-loopback bind exposes the
+    /// gateway (and every configured provider key) to the network.
+    /// </summary>
     public string Bind { get; set; } = "http://127.0.0.1:8787";
+
+    /// <summary>
+    /// Shared secret the client must present in <c>static</c> (and
+    /// <c>both</c>) auth mode. Must match <c>ANTHROPIC_AUTH_TOKEN</c>.
+    /// </summary>
     public string Token { get; set; } = "local-only-token";
+
+    /// <summary>
+    /// Global routing pin. <c>auto</c> (default) runs the two-driver router;
+    /// any registry model id forces that model for every request.
+    /// </summary>
     public string DefaultModel { get; set; } = "auto";
+
+    /// <summary>
+    /// Ledger directory. Relative values resolve against the config directory,
+    /// not the process working directory.
+    /// </summary>
     public string LedgerDir { get; set; } = "ledger";
+
+    /// <summary>
+    /// When true, the gateway answers with the routing decision and writes a
+    /// ledger entry without calling any backend. No provider key is needed.
+    /// </summary>
     public bool DryRun { get; set; }
+
+    /// <summary>
+    /// Age in days after which a fetched price is considered stale and warned
+    /// about at startup.
+    /// </summary>
     public int PriceTtlDays { get; set; } = 7;
-    // Auth modes:
-    //   static        — bearer must equal Token (exactly the old behavior)
-    //   subscription  — any OAuth bearer (sk-ant-oat01-…) is accepted and
-    //                    forwarded to passthrough providers
-    //   both          — accept either (default)
+
+    /// <summary>
+    /// Which client credentials are accepted:
+    /// <list type="bullet">
+    /// <item><description><c>static</c> — bearer must equal
+    /// <see cref="Token"/> (the original behavior).</description></item>
+    /// <item><description><c>subscription</c> — any OAuth bearer
+    /// (<c>sk-ant-oat01-…</c>) is accepted and forwarded to passthrough
+    /// providers.</description></item>
+    /// <item><description><c>both</c> — accept either (default).</description></item>
+    /// </list>
+    /// </summary>
     public string AuthMode { get; set; } = "both";
-    // Zero-cost ranking for subscription-billed models (S2): auto = on when
-    // the anthropic provider has auth: passthrough; on/off force.
+
+    /// <summary>
+    /// Zero-cost ranking for subscription-billed models (S2). <c>auto</c>
+    /// enables it when the <c>anthropic</c> provider uses
+    /// <c>auth: passthrough</c>; <c>on</c>/<c>off</c> force the behavior.
+    /// </summary>
     public string SubscriptionMode { get; set; } = "auto";
-    // Classifier requests (query_source: auto_mode) skip the subscription by
-    // default — tiny frequent calls shouldn't burn quota.
+
+    /// <summary>
+    /// Whether classifier requests (<c>query_source: auto_mode</c>) may be
+    /// routed to subscription-billed models. Off by default — tiny frequent
+    /// calls should not burn subscription quota.
+    /// </summary>
     public bool ClassifierSubscription { get; set; }
-    // Soft quota filter: max subscription-billed requests per model per
-    // rolling 5-hour window (a depletion estimate — the real quota is shared
-    // with claude.ai). 0 = never filter; 429 quarantine is the real backstop.
+
+    /// <summary>
+    /// Soft quota filter: maximum subscription-billed requests per model per
+    /// rolling 5-hour window. A depletion estimate only — the real quota is
+    /// shared with claude.ai and invisible here. <c>0</c> disables filtering;
+    /// the per-model 429 quarantine remains the real backstop.
+    /// </summary>
     public int SubscriptionQuotaLimit { get; set; }
 }
 
+/// <summary>
+/// One upstream provider, deserialized from <c>config/providers.yaml</c>.
+/// </summary>
 public sealed class ProviderDef
 {
+    /// <summary>Base URL; endpoint paths are appended by the clients.</summary>
     public string ApiBase { get; set; } = "";
+
+    /// <summary>
+    /// Wire protocol: <c>openai</c> (Chat Completions, translated) or
+    /// <c>anthropic</c> (Messages, relayed near-verbatim).
+    /// </summary>
     public string Wire { get; set; } = "openai";
-    // auth: key | passthrough. passthrough forwards the client's OAuth bearer
-    // upstream (subscription billing); the provider key (key_env/key_file)
-    // remains the fallback when the client sent no OAuth token.
+
+    /// <summary>
+    /// <c>key</c> or <c>passthrough</c>. <c>passthrough</c> forwards the
+    /// client's OAuth bearer upstream (subscription billing); the provider's
+    /// own key (<see cref="KeyEnv"/>/<see cref="KeyFile"/>) remains the
+    /// fallback when the client sent no OAuth token.
+    /// </summary>
     public string Auth { get; set; } = "key";
+
+    /// <summary>Environment variable holding the provider API key.</summary>
     public string KeyEnv { get; set; } = "";
-    public string KeyFile { get; set; } = ""; // optional: ~/.secrets/<name>.key
+
+    /// <summary>
+    /// Optional path to a file holding the bare key, conventionally
+    /// <c>~/.secrets/&lt;name&gt;.key</c>. Takes precedence over
+    /// <see cref="KeyEnv"/>.
+    /// </summary>
+    public string KeyFile { get; set; } = "";
 }
 
-// Hours of a peak billing window in UTC (decimal hours, wrap-aware:
-// start 1 / end 4 = 01:00–04:00; start 22 / end 2 = 22:00–02:00).
+/// <summary>
+/// A peak billing window in UTC decimal hours. Wrap-aware: start 1 / end 4 is
+/// 01:00–04:00, start 22 / end 2 is 22:00–02:00.
+/// </summary>
 public sealed class PeakWindowDef
 {
+    /// <summary>Window start, UTC decimal hours (e.g. 8.5 = 08:30).</summary>
     public double Start { get; set; }
+
+    /// <summary>Window end, UTC decimal hours, exclusive.</summary>
     public double End { get; set; }
+
+    /// <summary><c>weekdays</c> (Mon–Fri, default) or <c>all</c>.</summary>
     public string Days { get; set; } = "weekdays";
 }
 
-// Full price matrix for one model. CostIn/CostOut are the DRIVER rates
-// (cache-miss input, output) at the peak rate when peak_windows_utc is set;
-// the off_peak_* fields bill outside those windows. All $/MTok.
+/// <summary>
+/// Full price matrix for one model, in USD per million tokens.
+/// </summary>
+/// <remarks>
+/// <see cref="CostIn"/>/<see cref="CostOut"/> are the driver rates
+/// (cache-miss input, output). When <see cref="PeakWindowsUtc"/> is non-empty
+/// they are the <em>peak</em> rates and the <c>OffPeak*</c> fields bill outside
+/// those windows.
+/// </remarks>
 public sealed class PriceDef
 {
+    /// <summary>Cache-miss input rate ($/MTok); peak rate when windows exist.</summary>
     public double CostIn { get; set; }
+
+    /// <summary>Output rate ($/MTok); peak rate when windows exist.</summary>
     public double CostOut { get; set; }
+
+    /// <summary>Cache-hit input rate ($/MTok), when the provider publishes one.</summary>
     public double? CacheHitIn { get; set; }
+
+    /// <summary>Off-peak cache-miss input rate ($/MTok).</summary>
     public double? OffPeakIn { get; set; }
+
+    /// <summary>Off-peak output rate ($/MTok).</summary>
     public double? OffPeakOut { get; set; }
+
+    /// <summary>Off-peak cache-hit input rate ($/MTok).</summary>
     public double? OffPeakCacheHitIn { get; set; }
+
+    /// <summary>
+    /// Peak windows in UTC. Empty means flat pricing at
+    /// <see cref="CostIn"/>/<see cref="CostOut"/>.
+    /// </summary>
     public List<PeakWindowDef> PeakWindowsUtc { get; set; } = new();
+
+    /// <summary>
+    /// ISO date on which a promotional rate expires. A passed date makes the
+    /// entry stale regardless of when it was fetched.
+    /// </summary>
     public string? PromoUntil { get; set; }
 }
 
+/// <summary>
+/// One registered model, deserialized from <c>config/models.yaml</c>.
+/// </summary>
 public sealed class ModelDef
 {
+    /// <summary>Registry id — also the id sent upstream and reported to clients.</summary>
     public string Id { get; set; } = "";
+
+    /// <summary>Key into <see cref="AppConfig.Providers"/>.</summary>
     public string Provider { get; set; } = "";
+
+    /// <summary>
+    /// Context window in tokens. The router requires
+    /// <c>Context &gt;= estimated prompt + max_tokens</c>.
+    /// </summary>
     public int Context { get; set; } = 128000;
+
+    /// <summary>
+    /// OpenRouter slug, used only as a price cross-check when the provider's
+    /// own pricing page cannot be parsed.
+    /// </summary>
     public string OrSlug { get; set; } = "";
-    // legacy flat seed; use Prices for the full matrix
+
+    /// <summary>Legacy flat input-price seed ($/MTok); prefer <see cref="Prices"/>.</summary>
     public double CostIn { get; set; }
+
+    /// <summary>Legacy flat output-price seed ($/MTok); prefer <see cref="Prices"/>.</summary>
     public double CostOut { get; set; }
+
+    /// <summary>
+    /// Full price matrix seed. Seeds are placeholders until a real fetch
+    /// overwrites them in <c>prices.json</c>.
+    /// </summary>
     public PriceDef? Prices { get; set; }
+
+    /// <summary>
+    /// Capability tags this model satisfies (<c>tool-use:basic</c>,
+    /// <c>tool-use:reliable</c>, <c>thinking</c>, <c>vision</c>). The router's
+    /// first driver is a strict subset check against
+    /// <see cref="Capabilities.Derive"/>.
+    /// </summary>
     public List<string> Caps { get; set; } = new();
-    public string KeyFile { get; set; } = ""; // optional: overrides provider key_file
-    // How the model handles the Anthropic `thinking` parameter (verified
-    // against the real endpoints, see models.yaml):
-    //   flexible    (default) accepts enabled or disabled
-    //   always_on   rejects thinking:disabled with a 400 — classifier
-    //               requests get an enabled+fixed-budget override and a
-    //               max_tokens raise so the verdict has room after thinking
-    //   requires_on rejects thinking:disabled with a 400 (same classifier
-    //               treatment as always_on)
+
+    /// <summary>Optional per-model key file; overrides the provider's.</summary>
+    public string KeyFile { get; set; } = "";
+
+    /// <summary>
+    /// How the model handles the Anthropic <c>thinking</c> parameter, verified
+    /// against the live endpoints:
+    /// <list type="bullet">
+    /// <item><description><c>flexible</c> (default) — accepts enabled or
+    /// disabled.</description></item>
+    /// <item><description><c>always_on</c> — rejects <c>thinking:disabled</c>
+    /// with a 400; classifier requests get an enabled fixed budget and a
+    /// <c>max_tokens</c> raise so the verdict has room after
+    /// thinking.</description></item>
+    /// <item><description><c>requires_on</c> — same rejection, same classifier
+    /// treatment.</description></item>
+    /// </list>
+    /// </summary>
     public string Thinking { get; set; } = "flexible";
-    // Quality weight in the cost driver (§4.3): ranking score = cost / quality.
-    // Default 1.0 = no adjustment; higher values prefer the model (its effective
-    // cost shrinks). A preference knob, not price data — lives in the registry,
-    // never the price store.
+
+    /// <summary>
+    /// Quality weight in the cost driver (spec §4.3): the ranking score is
+    /// <c>cost / quality</c>. <c>1.0</c> (default) means no adjustment; higher
+    /// values prefer the model by shrinking its effective cost. A preference
+    /// knob, not price data — it lives in the registry, never the price store.
+    /// </summary>
     public double Quality { get; set; } = 1.0;
-    // Eligible for zero-cost ranking in subscription mode (S2); prices stay
-    // the pay-as-you-go rates for auth: key and for the ledger otherwise.
+
+    /// <summary>
+    /// Eligible for zero-cost ranking in subscription mode (S2). Prices stay
+    /// the pay-as-you-go rates for <c>auth: key</c> and for the ledger.
+    /// </summary>
     public bool Subscription { get; set; }
-    // Registered but off: never advertised by /v1/models and never picked by
-    // the auto router. An explicit /model pin (or force CLI) still reaches it.
+
+    /// <summary>
+    /// Registered but off: never advertised by <c>/v1/models</c> and never
+    /// picked by the auto router. An explicit model pin (or the <c>force</c>
+    /// CLI) still reaches it.
+    /// </summary>
     public bool Disabled { get; set; }
 }
 
-// Key material never lives in config files: `key_file` points at a text
-// file holding the bare key. Resolution order: model key_file → provider
-// key_file → provider key_env. `~` expands to $HOME; relative paths resolve
-// against the config dir. Files are read per request, so rotating a key is
-// just rewriting the file. A configured key_file that is missing or empty
-// fails loudly (529 naming the file) — no silent fallback.
+/// <summary>
+/// Key resolution. Key material never lives in config files.
+/// </summary>
+/// <remarks>
+/// <c>key_file</c> points at a text file holding the bare key. Resolution
+/// order: model <c>key_file</c> → provider <c>key_file</c> → provider
+/// <c>key_env</c>. <c>~</c> expands to <c>$HOME</c>; relative paths resolve
+/// against the config directory. Files are read per request, so rotating a key
+/// is just rewriting the file. A configured <c>key_file</c> that is missing or
+/// empty fails loudly (529 naming the file) — never a silent fallback.
+/// </remarks>
 public static class Keys
 {
+    /// <summary>
+    /// Resolves the upstream key for a routed request.
+    /// </summary>
+    /// <param name="p">The provider definition.</param>
+    /// <param name="m">The routed model, or null to consult only the provider.</param>
+    /// <param name="configDir">Config directory, for relative path resolution.</param>
+    /// <returns>
+    /// The key and a human-readable description of where it came from. An
+    /// empty key means resolution failed; the source string then explains why
+    /// and is safe to surface in an error — it names the file or variable,
+    /// never the value.
+    /// </returns>
     public static (string Key, string Source) Get(ProviderDef p, ModelDef? m, string configDir)
     {
         var file = !string.IsNullOrEmpty(m?.KeyFile) ? m.KeyFile : p.KeyFile;
@@ -126,6 +302,10 @@ public static class Keys
         return (v, $"key_env '{env}'");
     }
 
+    /// <summary>
+    /// Expands a leading <c>~</c> to the user's home directory and resolves a
+    /// relative path against <paramref name="configDir"/>.
+    /// </summary>
     public static string ResolvePath(string path, string configDir)
     {
         var sep = Path.DirectorySeparatorChar;
@@ -138,23 +318,43 @@ public static class Keys
     }
 }
 
+/// <summary>
+/// The complete gateway configuration: the merge of <c>gateway.yaml</c>,
+/// <c>providers.yaml</c> and <c>models.yaml</c>.
+/// </summary>
 public sealed class AppConfig
 {
+    /// <summary>Gateway-wide settings.</summary>
     public GatewaySettings Gateway { get; set; } = new();
+
+    /// <summary>Providers by name; <see cref="ModelDef.Provider"/> is the key.</summary>
     public Dictionary<string, ProviderDef> Providers { get; set; } = new();
+
+    /// <summary>The model registry, in file order.</summary>
     public List<ModelDef> Models { get; set; } = new();
 }
 
+/// <summary>
+/// Loads the three YAML config files into an <see cref="AppConfig"/>.
+/// </summary>
 public static class ConfigLoader
 {
+    /// <summary>
+    /// Reads <c>gateway.yaml</c>, <c>providers.yaml</c> and <c>models.yaml</c>
+    /// from <paramref name="dir"/>.
+    /// </summary>
+    /// <param name="dir">Config directory (absolute).</param>
+    /// <exception cref="FileNotFoundException">
+    /// Any of the three files is missing. All three are required — failing
+    /// fast beats silently running with an empty config, and a wrong directory
+    /// is the usual cause.
+    /// </exception>
     public static AppConfig Load(string dir)
     {
         var d = new DeserializerBuilder()
             .WithNamingConvention(UnderscoredNamingConvention.Instance)
             .Build();
         var cfg = new AppConfig();
-        // All three files are required — fail fast instead of silently
-        // running with an empty config (wrong dir is the usual cause).
         cfg.Gateway = Read<GatewaySettings>(d, Path.Combine(dir, "gateway.yaml"));
         cfg.Providers = Read<Dictionary<string, ProviderDef>>(d, Path.Combine(dir, "providers.yaml"));
         cfg.Models = Read<List<ModelDef>>(d, Path.Combine(dir, "models.yaml"));

@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
@@ -11,69 +14,116 @@ namespace Confluente.Providers;
 // Only the fields we rewrite are typed; everything else round-trips via
 // JsonExtensionData, so unknown upstream fields are preserved verbatim.
 
+/// <summary>
+/// An SSE event envelope on the anthropic wire. Only the rewritten fields are
+/// typed; everything else round-trips through <see cref="Extra"/>, so unknown
+/// upstream fields survive verbatim.
+/// </summary>
 public sealed class NativeEnvelope
 {
+    /// <summary>Event type (<c>message_start</c>, <c>message_delta</c>, …).</summary>
     public string Type { get; set; } = "";
 
+    /// <summary>Present on <c>message_start</c>.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NativeMsg? Message { get; set; }
 
+    /// <summary>Present on <c>message_delta</c>.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public NativeDelta? Delta { get; set; }
 
-    // message_delta carries usage at the top level (message_start nests it
-    // inside message).
+    /// <summary>
+    /// Usage at the top level, where <c>message_delta</c> carries it —
+    /// <c>message_start</c> nests it inside <see cref="Message"/> instead.
+    /// </summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? Usage { get; set; }
 
+    /// <summary>Every field not typed above, preserved on the round trip.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 
+/// <summary>The message object inside a <c>message_start</c> event.</summary>
 public sealed class NativeMsg
 {
+    /// <summary>Upstream message id, passed through unchanged.</summary>
     public string Id { get; set; } = "";
+
+    /// <summary>Model id — rewritten to the registry id on the way out.</summary>
     public string Model { get; set; } = "";
 
+    /// <summary>Initial usage; some providers report zeros here.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? Usage { get; set; }
 
+    /// <summary>Every field not typed above, preserved on the round trip.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 
+/// <summary>The delta object inside a <c>message_delta</c> event.</summary>
 public sealed class NativeDelta
 {
+    /// <summary>Final stop reason, harvested for the ledger.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? StopReason { get; set; }
 
+    /// <summary>Usage, when the provider nests it here rather than at the top level.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? Usage { get; set; }
 
+    /// <summary>Every field not typed above, preserved on the round trip.</summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 
+/// <summary>A non-streaming Messages response on the anthropic wire.</summary>
 public sealed class NativeCompletion
 {
+    /// <summary>Upstream message id.</summary>
     public string Id { get; set; } = "";
+
+    /// <summary>Always <c>message</c>.</summary>
     public string Type { get; set; } = "";
+
+    /// <summary>Always <c>assistant</c>.</summary>
     public string Role { get; set; } = "";
+
+    /// <summary>Model id — rewritten to the registry id on the way out.</summary>
     public string Model { get; set; } = "";
 
+    /// <summary>Stop reason, harvested for the ledger.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? StopReason { get; set; }
 
+    /// <summary>
+    /// Every field not typed above — including <c>content</c> and
+    /// <c>usage</c> — preserved on the round trip.
+    /// </summary>
     [JsonExtensionData]
     public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 
-// Pure rewrite helpers (unit-testable without HTTP).
+/// <summary>
+/// Pure rewrite helpers for the anthropic-native relay, unit-testable without
+/// HTTP.
+/// </summary>
 public static class NativeRelay
 {
-    // Rewrites the model id so the gateway stays the model authority, and
-    // harvests real usage/stop_reason for the ledger. Unparseable data (ping,
-    // keepalives) passes through untouched.
+    /// <summary>
+    /// Rewrites one upstream SSE event and harvests its usage.
+    /// </summary>
+    /// <remarks>
+    /// The model id is rewritten so the gateway stays the model authority, and
+    /// real usage plus <c>stop_reason</c> are extracted for the ledger.
+    /// Unparseable data — pings, keepalives — passes through untouched rather
+    /// than breaking the stream.
+    /// </remarks>
+    /// <param name="evt">SSE event name.</param>
+    /// <param name="data">SSE data payload.</param>
+    /// <param name="modelId">Registry model id to substitute.</param>
+    /// <returns>The rewritten payload and any usage or stop reason it carried.</returns>
     public static (string Data, int? Input, int? Output, string? StopReason) RewriteEvent(
         string evt, string data, string modelId)
     {
@@ -106,6 +156,10 @@ public static class NativeRelay
         return (data, null, null, null);
     }
 
+    /// <summary>
+    /// Rewrites a non-streaming response body's model id and extracts its
+    /// usage and stop reason. An unparseable body is returned unchanged.
+    /// </summary>
     public static (string Json, string? StopReason, int? Input, int? Output) RewriteCompletion(
         string body, string modelId)
     {
@@ -134,20 +188,31 @@ public static class NativeRelay
             ? v.GetInt32()
             : null;
 
-    // Claude Code in gateway mode sends tool_choice as the string shorthand
-    // ("auto"/"any"/"tool"/"none"); upstream Anthropic only accepts the
-    // object form ("tool_choice: Input should be an object"). Rewrite to
-    // {"type": "<value>"} — object values pass through untouched.
+    /// <summary>
+    /// Rewrites a string <c>tool_choice</c> into the object form upstream
+    /// Anthropic requires. Values already in object form pass through.
+    /// </summary>
+    /// <remarks>
+    /// Claude Code in gateway mode sends the string shorthand
+    /// (<c>auto</c>/<c>any</c>/<c>tool</c>/<c>none</c>); upstream Anthropic
+    /// answers that with "tool_choice: Input should be an object".
+    /// </remarks>
     public static void NormalizeToolChoice(AnthropicRequest req)
     {
         if (req.ToolChoice is JsonElement e && e.ValueKind == JsonValueKind.String)
             req.ToolChoice = JsonSerializer.SerializeToElement(new { type = e.GetString() }, Json.Snake);
     }
 
-    // Assistant history from gateway-mode sessions carries client-
-    // synthesized thinking blocks; their signatures are client-generated,
-    // and upstream Anthropic validates signatures ("Invalid `signature` in
-    // `thinking` block"). Thinking is optional in history — strip it.
+    /// <summary>
+    /// Removes <c>thinking</c> blocks from assistant history before the
+    /// request goes upstream.
+    /// </summary>
+    /// <remarks>
+    /// Assistant history from gateway-mode sessions carries client-synthesized
+    /// thinking blocks whose signatures are client-generated, and upstream
+    /// Anthropic validates signatures ("Invalid `signature` in `thinking`
+    /// block"). Thinking is optional in history, so stripping it is safe.
+    /// </remarks>
     public static void StripThinkingBlocks(AnthropicRequest req)
     {
         foreach (var msg in req.Messages)
@@ -165,19 +230,36 @@ public static class NativeRelay
     }
 }
 
-// Client headers picked off the incoming request and replayed upstream. Values are raw; the client applies
-// the defaults and the beta merge at construction.
+/// <summary>
+/// Client headers picked off the incoming request and replayed upstream. Values are raw; defaults and
+/// the beta merge are applied when the client is constructed.
+/// </summary>
+/// <param name="XApp">The <c>x-app</c> header; defaults to <c>cli</c>.</param>
+/// <param name="Beta">The <c>anthropic-beta</c> header, before merging.</param>
+/// <param name="Version">The <c>anthropic-version</c> header.</param>
 public sealed record NativeRequestHeaders(string? XApp, string? Beta, string? Version);
 
-// anthropic-beta merge: subscription tokens are rejected with 401 unless the
-// header carries oauth-2025-04-20; the Claude Code compatible set also
-// includes claude-code-20250219. Client values win, the two are appended
-// only when missing — pure and unit-testable.
+/// <summary>
+/// Builds the <c>anthropic-beta</c> header value. Pure and unit-testable.
+/// </summary>
+/// <remarks>
+/// Subscription tokens are rejected with a 401 unless the header carries
+/// <c>oauth-2025-04-20</c>; the Claude Code compatible set also includes
+/// <c>claude-code-20250219</c>.
+/// </remarks>
 public static class BetaHeaders
 {
+    /// <summary>Beta flag without which subscription tokens are rejected.</summary>
     public const string OAuth = "oauth-2025-04-20";
+
+    /// <summary>Beta flag marking the request as Claude Code compatible.</summary>
     public const string ClaudeCode = "claude-code-20250219";
 
+    /// <summary>
+    /// Merges the client's value with the two required flags. Client values
+    /// win and keep their order; the required flags are appended only when
+    /// missing.
+    /// </summary>
     public static string Merge(string? clientValue)
     {
         var values = new List<string>();
@@ -190,15 +272,29 @@ public static class BetaHeaders
     }
 }
 
-// Subscription quota observability:
-// the unified-* utilization headers Anthropic sends on responses. Null when
-// absent — never fail the request over unparseable headers.
+/// <summary>
+/// Subscription quota observability: the <c>unified-*</c>
+/// utilization headers Anthropic sends on responses.
+/// </summary>
+/// <remarks>
+/// Every field is null when the header is absent — the gateway never fails a
+/// request over unparseable quota headers.
+/// </remarks>
+/// <param name="Unified5h">Rolling 5-hour utilization.</param>
+/// <param name="Unified7d">Rolling 7-day utilization.</param>
+/// <param name="OverageStatus">Whether the account is in overage.</param>
 public sealed record NativeQuota(string? Unified5h, string? Unified7d, string? OverageStatus);
 
-// Anthropic-native client: the incoming request is already Anthropic
-// Messages format, so this leg is a passthrough — re-serialize, POST to
-// {api_base}/v1/messages, relay the upstream SSE verbatim (model id
-// rewritten), harvest real usage for the ledger.
+/// <summary>
+/// Client for providers speaking the Anthropic Messages API natively.
+/// </summary>
+/// <remarks>
+/// The incoming request is already in Messages format, so this leg is a
+/// passthrough: re-serialize, POST to <c>{api_base}/v1/messages</c>, relay the
+/// upstream SSE verbatim with the model id rewritten, and harvest real usage
+/// for the ledger. Both entry points deep-clone the request before mutating
+/// it, so the caller's object survives intact for a 429 failover re-route.
+/// </remarks>
 public sealed class AnthropicNativeClient
 {
     private readonly HttpClient _http;
@@ -208,6 +304,11 @@ public sealed class AnthropicNativeClient
     private readonly string _beta;
     private readonly string _version;
 
+    /// <summary>Creates a client for one anthropic-wire provider.</summary>
+    /// <param name="http">Shared HTTP client; its timeout should be infinite for streaming.</param>
+    /// <param name="apiBase">Provider base URL.</param>
+    /// <param name="apiKey">Bearer credential — a provider key or the client's passthrough OAuth token. Never logged.</param>
+    /// <param name="headers">Client headers to replay upstream; defaults are applied when null.</param>
     public AnthropicNativeClient(HttpClient http, string apiBase, string apiKey, NativeRequestHeaders? headers = null)
     {
         _http = http;
@@ -227,6 +328,16 @@ public sealed class AnthropicNativeClient
         if (_version.Length > 0) request.Headers.TryAddWithoutValidation("anthropic-version", _version);
     }
 
+    /// <summary>
+    /// Streams a Messages response, invoking <paramref name="onEvent"/> with
+    /// each rewritten (event name, data) pair.
+    /// </summary>
+    /// <param name="req">The client's request; cloned, not mutated.</param>
+    /// <param name="modelId">Registry model id to send upstream and report back.</param>
+    /// <param name="onEvent">Receives each relayed SSE event.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>Harvested input/output tokens, stop reason, and quota headers.</returns>
+    /// <exception cref="UpstreamException">The provider returned a non-success status.</exception>
     public async Task<(int? Input, int? Output, string? StopReason, NativeQuota Quota)> StreamAsync(
         AnthropicRequest req, string modelId, Func<string, string, Task> onEvent, CancellationToken ct)
     {
@@ -288,6 +399,18 @@ public sealed class AnthropicNativeClient
         return (input, output, stop, quota);
     }
 
+    /// <summary>
+    /// Requests a non-streaming Messages response, forcing
+    /// <c>stream: false</c> on the cloned request.
+    /// </summary>
+    /// <param name="req">The client's request; cloned, not mutated.</param>
+    /// <param name="modelId">Registry model id to send upstream and report back.</param>
+    /// <param name="ct">Cancellation token.</param>
+    /// <returns>
+    /// The rewritten response body, ready to write to the client, plus the
+    /// harvested stop reason, token counts and quota headers.
+    /// </returns>
+    /// <exception cref="UpstreamException">The provider returned a non-success status.</exception>
     public async Task<(string Json, string? StopReason, int? Input, int? Output, NativeQuota Quota)> CompleteAsync(
         AnthropicRequest req, string modelId, CancellationToken ct)
     {

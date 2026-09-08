@@ -1,42 +1,65 @@
+// SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Confluente.Wire;
 
 namespace Confluente;
 
-// Permission-classifier requests (query_source: "auto_mode") pass through the
-// gateway on the way to a third-party model, and two things must hold for
-// Claude Code's auto mode to work:
-//
-//  1. The response must honor the request's stream flag. Classifier calls use
-//     the SDK's non-streaming create() and parse a JSON message — SSE to
-//     those reads as an API error and the client reports "Classifier
-//     unavailable - blocking for safety".
-//
-//  2. The verdict must be exactly one clean tag. On third-party sessions the
-//     client parses BOTH classifier stages with the block parser
-//     (one distinct <block>yes|no</block> match,
-//     severity tags are never consulted). Anything else triggers the retry
-//     loop and then fails closed with a block. Backend output can't be
-//     trusted to obey that (missing closing tags, max_tokens stops, tags
-//     buried in thinking), so classifier responses are buffered and the
-//     gateway re-emits a single clean verdict. Nothing parseable → fail
-//     closed with a deny.
+/// <summary>
+/// Makes third-party models usable as Claude Code permission classifiers.
+/// </summary>
+/// <remarks>
+/// Permission-classifier requests (<c>query_source: "auto_mode"</c>) pass
+/// through the gateway on the way to a third-party model, and two things must
+/// hold for Claude Code's auto mode to work:
+/// <list type="number">
+/// <item><description>The response must honor the request's <c>stream</c>
+/// flag. Classifier calls use the SDK's non-streaming <c>create()</c> and
+/// parse a JSON message — answering those with SSE reads as an API error, and
+/// the client reports "Classifier unavailable - blocking for
+/// safety".</description></item>
+/// <item><description>The verdict must be exactly one clean tag. On
+/// third-party sessions the client parses BOTH classifier stages with the
+/// block parser (one distinct
+/// <c>&lt;block&gt;yes|no&lt;/block&gt;</c> match; severity tags are never
+/// consulted). Anything else triggers the retry loop and then fails closed
+/// with a block. Backend output cannot be trusted to obey that — missing
+/// closing tags, <c>max_tokens</c> stops, tags buried in thinking — so
+/// classifier responses are buffered and the gateway re-emits a single clean
+/// verdict. Nothing parseable means failing closed with a
+/// deny.</description></item>
+/// </list>
+/// </remarks>
 public static class ClassifierGuard
 {
-    // Anthropic's minimum extended-thinking budget; headroom left after the
-    // budget so the verdict itself fits under max_tokens.
+    /// <summary>Anthropic's minimum extended-thinking budget, in tokens.</summary>
     public const int ClassifierThinkingBudget = 1024;
+
+    /// <summary>
+    /// Tokens left above the thinking budget so the verdict itself fits under
+    /// <c>max_tokens</c>.
+    /// </summary>
     public const int ClassifierVerdictHeadroom = 1024;
 
-    // Corrects thinking/max_tokens for models that reject the client's
-    // classifier defaults (thinking disabled, max_tokens 64 on stage 1):
-    //  - always_on (Z.ai GLM, error 1210) and requires_on (Kimi K2.7/K2.6,
-    //    error 400) get enabled + a fixed budget;
-    //  - max_tokens is raised above the budget so the verdict has room after
-    //    thinking (stage 1's 64 would otherwise end the stream mid-think).
-    // An explicitly-enabled request keeps its own budget. The openai wire
-    // doesn't map thinking, so it passes through untouched.
+    /// <summary>
+    /// Rewrites <c>thinking</c> and <c>max_tokens</c> in place for models that
+    /// reject the client's classifier defaults (thinking disabled,
+    /// <c>max_tokens</c> 64 on stage 1).
+    /// </summary>
+    /// <remarks>
+    /// Models marked <c>always_on</c> (Z.ai GLM, error 1210) or
+    /// <c>requires_on</c> (Kimi K2.7/K2.6, error 400) get thinking enabled with
+    /// a fixed budget, and <c>max_tokens</c> raised above that budget so the
+    /// verdict has room after thinking — stage 1's 64 would otherwise end the
+    /// stream mid-think. A request that already enabled thinking keeps its own
+    /// budget. The <c>openai</c> wire does not map thinking, so it passes
+    /// through untouched.
+    /// </remarks>
+    /// <param name="req">The classifier request, mutated in place.</param>
+    /// <param name="model">The routed model, for its thinking policy.</param>
+    /// <param name="wire">The provider's wire protocol.</param>
     public static void PrepareClassifierRequest(AnthropicRequest req, ModelDef model, string wire)
     {
         if (wire != "anthropic") return;
@@ -64,11 +87,24 @@ public static class ClassifierGuard
             req.MaxTokens = budget.Value + ClassifierVerdictHeadroom;
     }
 
-    // Format follows the request's stop_sequences selector: severity scale
-    // (stage 1 on severity-eligible first-party sites) vs block/no format
-    // (everything through this gateway — third-party sites parse block tags
-    // on both stages). The client's regexes require a literal space before
-    // the tag, so emitted text starts with one and carries the closing tag.
+    /// <summary>
+    /// Reduces buffered backend output to exactly one verdict tag the client
+    /// can parse, failing closed when the output is ambiguous.
+    /// </summary>
+    /// <remarks>
+    /// The format follows the request's <c>stop_sequences</c> selector:
+    /// the severity scale (stage 1 on severity-eligible first-party sites)
+    /// versus the block/no format (everything through this gateway —
+    /// third-party sites parse block tags on both stages). The client's regexes
+    /// require a literal space before the tag, so the emitted text starts with
+    /// one and carries the closing tag.
+    /// </remarks>
+    /// <param name="text">The accumulated visible text from the backend.</param>
+    /// <param name="req">The classifier request, for its tag selector.</param>
+    /// <returns>
+    /// A single verdict tag. Anything unparseable — zero matches, or several
+    /// conflicting ones — yields a deny.
+    /// </returns>
     public static string CleanVerdict(string text, AnthropicRequest req)
     {
         // Strip thinking sections exactly like the client's parser does:

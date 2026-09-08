@@ -1,25 +1,75 @@
+// SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using System.Text.Json;
 using Confluente.Wire;
 
 namespace Confluente;
 
+/// <summary>
+/// The outcome of one routing decision: which model and provider will serve
+/// the request, why, and what it is expected to cost.
+/// </summary>
 public sealed class RouteResult
 {
+    /// <summary>The selected model.</summary>
     public ModelDef Model { get; init; } = null!;
+
+    /// <summary>The provider that serves <see cref="Model"/>.</summary>
     public ProviderDef Provider { get; init; } = null!;
+
+    /// <summary>
+    /// Why this model was chosen: <c>forced</c> (explicit model in the request
+    /// body, or a global pin) or <c>cheapest</c> (the two-driver ranking).
+    /// Recorded in the ledger.
+    /// </summary>
     public string Reason { get; init; } = "";
+
+    /// <summary>
+    /// Estimated cost in USD for this request, at the rate in force at routing
+    /// time. Zero for subscription-billed requests — the subscription is
+    /// already paid, so the marginal cost is nil.
+    /// </summary>
     public double Cost { get; init; }
+
+    /// <summary>Estimated prompt tokens, as fed to the cost calculation.</summary>
     public int EstPromptTokens { get; init; }
+
+    /// <summary>
+    /// Which rate tier priced this request: <c>flat</c>, <c>peak</c> or
+    /// <c>off-peak</c>.
+    /// </summary>
     public string PriceTier { get; init; } = "flat";
+
+    /// <summary>
+    /// True when this is a Claude Code permission-classifier request
+    /// (<c>query_source: auto_mode</c>), which takes the buffered-verdict path.
+    /// </summary>
     public bool Classifier { get; init; }
-    // subscription | usage — how this request bills
+
+    /// <summary>
+    /// How this request bills: <c>subscription</c> or <c>usage</c>.
+    /// </summary>
     public string Billing { get; init; } = "usage";
 }
 
-// Capability derivation from request STRUCTURE only (spec §4.3) — never from
-// prompt content. Complexity estimators feed this in M3.
+/// <summary>
+/// Derives the capability tags a request requires.
+/// </summary>
+/// <remarks>
+/// Derivation reads request <b>structure</b> only (spec §4.3) — tool count,
+/// schema shape, presence of <c>thinking</c>, presence of image blocks. It
+/// never inspects prompt content. This is a hard invariant: content-based
+/// routing would make the gateway's decisions depend on what the user typed.
+/// Complexity estimators feed this in M3.
+/// </remarks>
 public static class Capabilities
 {
+    /// <summary>
+    /// Returns the distinct capability tags <paramref name="r"/> requires. A
+    /// model is eligible only if its <see cref="ModelDef.Caps"/> contains all
+    /// of them.
+    /// </summary>
     public static List<string> Derive(AnthropicRequest r)
     {
         var tags = new List<string>();
@@ -37,6 +87,11 @@ public static class Capabilities
         return tags.Distinct().ToList();
     }
 
+    /// <summary>
+    /// True when a tool's JSON schema is complex enough to demand the reliable
+    /// tool-use tier: it uses <c>anyOf</c>/<c>allOf</c>/<c>oneOf</c>, or nests
+    /// objects or arrays of objects.
+    /// </summary>
     public static bool IsComplexSchema(JsonElement schema) => Walk(schema, 0);
 
     private static bool Walk(JsonElement el, int depth)
@@ -60,13 +115,47 @@ public static class Capabilities
             && m.Content.EnumerateArray().Any(b => b.TryGetProperty("type", out var t) && t.GetString() == "image"));
 }
 
-// Exactly two drivers: capability (binary filter), then cost (scalar rank).
-// Cost uses the time-aware rate from the price store (peak/off-peak/flat),
-// divided by the model's quality weight — a preference knob, not price data.
-// Health/key state are filters in the handler, never here. Forcing bypasses
-// both drivers by design (spec §4.3).
+/// <summary>
+/// The two-driver router: capability (a binary filter), then cost (a scalar
+/// rank). Nothing else.
+/// </summary>
+/// <remarks>
+/// Cost uses the time-aware rate from the price store (peak / off-peak / flat),
+/// divided by the model's quality weight — a preference knob, not price data.
+/// Health and key state are filters applied by the request handler, never here.
+/// Forcing a model bypasses both drivers by design (spec §4.3).
+/// </remarks>
 public static class Router
 {
+    /// <summary>
+    /// Picks the model that serves this request.
+    /// </summary>
+    /// <param name="req">The incoming Anthropic Messages request.</param>
+    /// <param name="cfg">The loaded configuration (registry and providers).</param>
+    /// <param name="prices">The price store, consulted at <paramref name="utcNow"/>.</param>
+    /// <param name="pin">
+    /// Global pin from the <c>force</c> CLI or <c>default_model</c>; null or
+    /// <c>auto</c> to run the two-driver selection.
+    /// </param>
+    /// <param name="estPromptTokens">Estimated prompt tokens, for cost and context sizing.</param>
+    /// <param name="diag">
+    /// On a null return, a human-readable reason the caller surfaces as a 529
+    /// body — no candidate satisfied the filters, or no price data existed.
+    /// </param>
+    /// <param name="utcNow">Clock override for tests; defaults to now.</param>
+    /// <param name="classifier">
+    /// True for permission-classifier requests, which additionally require the
+    /// reliable tool-use tier.
+    /// </param>
+    /// <param name="exclude">Model ids to skip — currently the 429-quarantined set.</param>
+    /// <param name="subscriptionZeroCost">
+    /// When true, subscription-eligible models rank at zero cost.
+    /// </param>
+    /// <param name="classifierSkipSubscription">
+    /// When true (default), classifier requests never take the subscription
+    /// path, so frequent tiny calls do not burn quota.
+    /// </param>
+    /// <returns>The chosen route, or null when nothing qualifies.</returns>
     public static RouteResult? Route(AnthropicRequest req, AppConfig cfg, PriceStore prices, string? pin,
         int estPromptTokens, out string diag, DateTime? utcNow = null, bool classifier = false,
         HashSet<string>? exclude = null, bool subscriptionZeroCost = false, bool classifierSkipSubscription = true)
@@ -152,6 +241,8 @@ public static class Router
         };
     }
 
+    // Result for a forced route: no filtering, no ranking, but the cost
+    // estimate and price tier are still computed for the ledger.
     private static RouteResult Make(AnthropicRequest req, ModelDef m, ProviderDef p, PriceStore prices,
         int estPromptTokens, string reason, DateTime now, bool classifier = false, bool subBilled = false)
     {

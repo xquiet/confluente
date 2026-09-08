@@ -1,25 +1,65 @@
+// SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using System.Text.Json;
 using YamlDotNet.Serialization;
 using YamlDotNet.Serialization.NamingConventions;
 
 namespace Confluente;
 
+/// <summary>
+/// One model's stored price matrix, together with its provenance.
+/// </summary>
 public sealed class PriceEntry
 {
-    public double CostIn { get; set; }        // cache-miss input — peak rate when windows present
-    public double CostOut { get; set; }       // output — peak rate when windows present
+    /// <summary>Cache-miss input rate ($/MTok); the peak rate when windows exist.</summary>
+    public double CostIn { get; set; }
+
+    /// <summary>Output rate ($/MTok); the peak rate when windows exist.</summary>
+    public double CostOut { get; set; }
+
+    /// <summary>Cache-hit input rate ($/MTok), when published.</summary>
     public double? CacheHitIn { get; set; }
+
+    /// <summary>Off-peak cache-miss input rate ($/MTok).</summary>
     public double? OffPeakIn { get; set; }
+
+    /// <summary>Off-peak output rate ($/MTok).</summary>
     public double? OffPeakOut { get; set; }
+
+    /// <summary>Off-peak cache-hit input rate ($/MTok).</summary>
     public double? OffPeakCacheHitIn { get; set; }
+
+    /// <summary>Peak windows in UTC; empty means flat pricing.</summary>
     public List<PeakWindowDef> PeakWindowsUtc { get; set; } = new();
+
+    /// <summary>Currency of the rates. Always USD in phase 1.</summary>
     public string Currency { get; set; } = "USD";
+
+    /// <summary>
+    /// Where this entry came from: <c>seed</c> (a models.yaml placeholder),
+    /// <c>override</c> (user-pinned, never stale), <c>openrouter</c>, or a
+    /// provider pricing page such as <c>deepseek-pricing-page</c>.
+    /// </summary>
     public string Source { get; set; } = "seed";
+
+    /// <summary>
+    /// Round-trip timestamp of the last successful fetch, or null for a seed
+    /// that has never been refreshed. Drives the staleness check.
+    /// </summary>
     public string? FetchedAt { get; set; }
+
+    /// <summary>
+    /// ISO date a promotional rate expires; a passed date forces staleness.
+    /// </summary>
     public string? PromoUntil { get; set; }
 
-    // Time-aware rate: peak if the UTC time falls in any window, else
-    // off-peak; flat when no windows are configured.
+    /// <summary>
+    /// The rate in force at <paramref name="utc"/>: peak when the time falls
+    /// inside any configured window, otherwise off-peak; <c>flat</c> when no
+    /// windows are configured.
+    /// </summary>
+    /// <returns>Input rate, output rate, and the tier name that produced them.</returns>
     public (double CostIn, double CostOut, string Tier) RateAt(DateTime utc)
     {
         if (PeakWindowsUtc.Count == 0)
@@ -34,8 +74,15 @@ public sealed class PriceEntry
     }
 }
 
-// Local price store. Precedence: models.yaml seeds < prices.json < prices.overrides.yaml.
-// Seeds are placeholders until a real fetch sets fetched_at (TTL check warns on startup).
+/// <summary>
+/// The local price store: what each model costs, and how fresh that number is.
+/// </summary>
+/// <remarks>
+/// Precedence, lowest to highest: <c>models.yaml</c> seeds &lt;
+/// <c>prices.json</c> (fetched) &lt; <c>prices.overrides.yaml</c> (user-pinned).
+/// Seeds are placeholders until a real fetch sets <c>fetched_at</c>; the TTL
+/// check warns about the rest at startup.
+/// </remarks>
 public sealed class PriceStore
 {
     private static readonly JsonSerializerOptions JsonOpts = new()
@@ -47,6 +94,7 @@ public sealed class PriceStore
     private readonly string _dir;
     private readonly int _ttlDays;
 
+    /// <summary>Price entries by registry model id.</summary>
     public Dictionary<string, PriceEntry> Entries { get; private set; } = new();
 
     private PriceStore(string dir, int ttlDays)
@@ -55,6 +103,14 @@ public sealed class PriceStore
         _ttlDays = ttlDays;
     }
 
+    /// <summary>
+    /// Builds the store by layering seeds, then <c>prices.json</c>, then
+    /// <c>prices.overrides.yaml</c>. A corrupt <c>prices.json</c> is ignored
+    /// and the seeds survive, rather than leaving the gateway priceless.
+    /// </summary>
+    /// <param name="dir">Config directory holding the price files.</param>
+    /// <param name="seeds">The model registry, for the seed layer.</param>
+    /// <param name="ttlDays">Staleness threshold in days.</param>
     public static PriceStore Load(string dir, IEnumerable<ModelDef> seeds, int ttlDays)
     {
         var store = new PriceStore(dir, ttlDays);
@@ -132,6 +188,10 @@ public sealed class PriceStore
         Source = source
     };
 
+    /// <summary>
+    /// Records a freshly fetched price, stamping it with its source and fetch
+    /// time so the staleness check can see it.
+    /// </summary>
     public void Set(string modelId, PriceDef p, string source, DateTime fetchedAt)
     {
         var entry = FromDef(p, source);
@@ -139,6 +199,10 @@ public sealed class PriceStore
         Entries[modelId] = entry;
     }
 
+    /// <summary>
+    /// Writes the whole store to <c>prices.json</c>, keys sorted so the file
+    /// diffs cleanly between runs.
+    /// </summary>
     public void Save()
     {
         Directory.CreateDirectory(_dir);
@@ -163,8 +227,15 @@ public sealed class PriceStore
         File.WriteAllText(Path.Combine(_dir, "prices.json"), JsonSerializer.Serialize(payload, JsonOpts));
     }
 
-    // Overrides are user-pinned and never stale; seeds are stale until fetched;
-    // a passed promo deadline is stale regardless of fetch date.
+    /// <summary>
+    /// Model ids whose price should not be trusted: never fetched, fetched
+    /// longer ago than the TTL, or carrying a promotional rate whose deadline
+    /// has passed. User-pinned overrides are never stale.
+    /// </summary>
+    /// <remarks>
+    /// The gateway warns about these at startup rather than refusing to route
+    /// — a stale price still ranks better than no price at all.
+    /// </remarks>
     public IEnumerable<string> StaleModels(DateTime now) =>
         Entries.Where(e =>
         {

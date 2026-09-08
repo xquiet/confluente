@@ -1,21 +1,43 @@
+// SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 
 namespace Confluente;
 
-// Fetchers for the provider pricing pages (authoritative source per spec §4.2)
-// plus the OpenRouter public API as cross-check. Each returns registry model
-// ids mapped to their price matrix; the caller applies results only for models
-// it actually has configured.
+/// <summary>
+/// Fetchers for the provider pricing pages — the authoritative source per
+/// spec §4.2 — plus the OpenRouter public API as a cross-check.
+/// </summary>
+/// <remarks>
+/// Each fetcher returns registry model ids mapped to their price matrix; the
+/// caller applies results only for models it actually has configured. These
+/// scrape HTML, so they are inherently brittle: a fetcher that cannot find
+/// what it expects throws <see cref="InvalidDataException"/> or returns fewer
+/// entries, and the caller keeps the previous prices rather than zeroing them.
+/// </remarks>
 public static class PriceUpdater
 {
     private static double P(string s) => double.Parse(s, CultureInfo.InvariantCulture);
 
     private static string StripTags(string html) => Regex.Replace(html, "<[^>]+>", " ");
 
-    // ---- DeepSeek: https://api-docs.deepseek.com/quick_start/pricing/ ----
-    // Transposed table: MODEL header row, one row per metric (off-peak/peak).
+    /// <summary>
+    /// Fetches DeepSeek prices from
+    /// <c>api-docs.deepseek.com/quick_start/pricing/</c>.
+    /// </summary>
+    /// <remarks>
+    /// The table is transposed: a MODEL header row, then one row per metric
+    /// (off-peak and peak). Peak windows are parsed from the surrounding prose,
+    /// so this is the one provider whose entries carry
+    /// <see cref="PriceDef.PeakWindowsUtc"/>.
+    /// </remarks>
+    /// <exception cref="InvalidDataException">
+    /// The peak-window text or the model header row could not be found — the
+    /// page shape changed.
+    /// </exception>
     public static async Task<Dictionary<string, PriceDef>> FetchDeepSeekAsync(HttpClient http, CancellationToken ct)
     {
         var html = await http.GetStringAsync("https://api-docs.deepseek.com/quick_start/pricing/", ct);
@@ -71,9 +93,17 @@ public static class PriceUpdater
         return result;
     }
 
-    // ---- Z.ai: https://docs.z.ai/guides/overview/pricing ----
-    // Row-per-model: Model | Input (strike std) | Cached (strike std) | storage | Output (strike std).
-    // 6 $ values = promo live (2nd/4th/6th are promo); 3 = standard.
+    /// <summary>
+    /// Fetches Z.ai (GLM) prices from <c>docs.z.ai/guides/overview/pricing</c>.
+    /// </summary>
+    /// <remarks>
+    /// One row per model: Model | Input | Cached | storage | Output, where a
+    /// live promotion renders each price twice (struck standard, then promo).
+    /// Six dollar values therefore mean a promotion is running and the 2nd,
+    /// 4th and 6th bill; three mean standard pricing. The promo end date is
+    /// parsed from the surrounding prose into
+    /// <see cref="PriceDef.PromoUntil"/>.
+    /// </remarks>
     public static async Task<Dictionary<string, PriceDef>> FetchZaiAsync(HttpClient http, CancellationToken ct)
     {
         var html = await http.GetStringAsync("https://docs.z.ai/guides/overview/pricing", ct);
@@ -105,9 +135,17 @@ public static class PriceUpdater
         return result;
     }
 
-    // ---- Kimi: https://platform.kimi.ai/docs/pricing/chat-* ----
-    // MDX serialized as JSX inside static HTML; each model row is a JS array:
-    // `id`,`1M tokens`, three `$`,`N` fragments (cache-hit, cache-miss, output), `ctx tokens`.
+    /// <summary>
+    /// Fetches Kimi prices from <c>platform.kimi.ai/docs/pricing/chat-*</c>,
+    /// one page per model.
+    /// </summary>
+    /// <remarks>
+    /// The pages are MDX serialized as JSX inside static HTML, so each model
+    /// row appears as a JavaScript array: the id, <c>1M tokens</c>, three
+    /// <c>$</c>/value fragments (cache-hit, cache-miss, output), then the
+    /// context size. A page that fails to load is skipped and reported as
+    /// missing by the caller.
+    /// </remarks>
     public static async Task<Dictionary<string, PriceDef>> FetchKimiAsync(HttpClient http, CancellationToken ct)
     {
         var pages = new (string Page, string Id)[]
@@ -135,10 +173,18 @@ public static class PriceUpdater
         return result;
     }
 
-    // ---- Qwen: https://www.qwencloud.com/models/<id> (marketplace pages) ----
-    // Price menu per model: name + optional struck originalPrice (promo live;
-    // the trailing non-struck value bills) + current price. CacheHitIn =
-    // explicit cache read. No published promo end date on the page.
+    /// <summary>
+    /// Fetches Qwen prices from the <c>www.qwencloud.com/models/&lt;id&gt;</c>
+    /// marketplace pages.
+    /// </summary>
+    /// <remarks>
+    /// Each page carries a price menu: a label, an optional struck original
+    /// price when a promotion is running, then the current price — so the
+    /// trailing value is the one that bills. Cache-hit pricing comes from the
+    /// "Explicit Cache Read" row. These pages publish no promotion end date,
+    /// so entries carry no <see cref="PriceDef.PromoUntil"/> and rely on the
+    /// TTL alone.
+    /// </remarks>
     public static async Task<Dictionary<string, PriceDef>> FetchQwenAsync(HttpClient http, CancellationToken ct)
     {
         var ids = new[] { "qwen3.7-flash", "qwen3.7-plus", "qwen3.8-flash", "qwen3.8-max" };
@@ -173,7 +219,16 @@ public static class PriceUpdater
         return result;
     }
 
-    // ---- OpenRouter cross-check: https://openrouter.ai/api/v1/models (no key) ----
+    /// <summary>
+    /// Fetches the OpenRouter model catalogue from
+    /// <c>openrouter.ai/api/v1/models</c> (no API key needed).
+    /// </summary>
+    /// <remarks>
+    /// The fallback source, keyed by OpenRouter slug rather than registry id —
+    /// see <see cref="ModelDef.OrSlug"/>. OpenRouter quotes per-token prices;
+    /// they are scaled to $/MTok here so every price in the store shares one
+    /// unit.
+    /// </remarks>
     public static async Task<Dictionary<string, (double CostIn, double CostOut)>> FetchOpenRouterAsync(
         HttpClient http, CancellationToken ct)
     {

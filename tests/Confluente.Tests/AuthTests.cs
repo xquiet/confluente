@@ -1,3 +1,6 @@
+// SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using Confluente;
 using Confluente.Providers;
 using Xunit;

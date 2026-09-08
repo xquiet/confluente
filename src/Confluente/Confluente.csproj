@@ -13,6 +13,12 @@
          Microsoft.NETCore.App.Host.* pack exists; we run via `dotnet`, so the
          apphost is never needed. -->
     <UseAppHost>false</UseAppHost>
+    <!-- XML docs on public API: emit the file (DocFX/IDE consume it) and warn
+         on anything public left undocumented (CS1591). Program.cs is a
+         top-level-statement file whose generated entry class cannot carry
+         docs, so CS1591 there is silenced by the NoWarn below. -->
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <NoWarn>$(NoWarn);CS1573</NoWarn>
   </PropertyGroup>
 
   <ItemGroup>

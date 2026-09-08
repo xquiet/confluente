@@ -1,12 +1,36 @@
+// SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+// SPDX-License-Identifier: AGPL-3.0-or-later
+
 using System.Text.Json;
 using Confluente.Wire;
 
 namespace Confluente;
 
+/// <summary>
+/// Format conversion between the Anthropic Messages API the gateway speaks to
+/// clients and the OpenAI Chat Completions API most providers speak upstream.
+/// </summary>
+/// <remarks>
+/// The <c>anthropic</c> wire needs none of this — those requests are relayed
+/// near-verbatim by <c>AnthropicNativeClient</c>. Everything here exists for
+/// the <c>openai</c> wire.
+/// </remarks>
 public static class Translator
 {
     // ---- Anthropic Messages → OpenAI Chat Completions ----
 
+    /// <summary>
+    /// Converts an Anthropic Messages request into an OpenAI Chat Completions
+    /// request for <paramref name="model"/>.
+    /// </summary>
+    /// <remarks>
+    /// Structural differences handled here: Anthropic's system prompt (a
+    /// string or an array of blocks) becomes a leading <c>system</c> message;
+    /// an assistant turn carrying both text and <c>tool_use</c> blocks splits
+    /// into two messages, because the OpenAI shape puts tool calls in their own
+    /// field; and <c>tool_result</c> blocks inside a user turn become separate
+    /// <c>tool</c>-role messages.
+    /// </remarks>
     public static ChatRequest ToChat(AnthropicRequest r, string model)
     {
         var req = new ChatRequest
@@ -121,6 +145,16 @@ public static class Translator
 
     // ---- token estimate (M0 heuristic; SharpToken calibration comes with the price store) ----
 
+    /// <summary>
+    /// Estimates the prompt size in tokens, counting system text, message
+    /// content and tool schemas at roughly four characters per token.
+    /// </summary>
+    /// <remarks>
+    /// A deliberate heuristic, used for cost ranking and the context-window
+    /// filter before any upstream call exists to report real usage. The ledger
+    /// records the upstream's own count whenever it sends one. Never returns
+    /// less than 1.
+    /// </remarks>
     public static int EstimateInputTokens(AnthropicRequest r)
     {
         var chars = (SystemText(r.System)?.Length ?? 0)
@@ -131,6 +165,10 @@ public static class Translator
 
     // ---- stop reason mapping ----
 
+    /// <summary>
+    /// Maps an OpenAI <c>finish_reason</c> to the Anthropic <c>stop_reason</c>
+    /// vocabulary. Unknown values become <c>end_turn</c>.
+    /// </summary>
     public static string MapStopReason(string? finishReason) => finishReason switch
     {
         "tool_calls" => "tool_use",
@@ -140,8 +178,11 @@ public static class Translator
 
     // ---- non-streaming anthropic-wire completion → visible text ----
 
-    // Concatenates the text blocks of a non-streaming Messages response
-    // (thinking blocks excluded — invisible to the client's verdict parser).
+    /// <summary>
+    /// Concatenates the text blocks of a non-streaming Anthropic Messages
+    /// response. Thinking blocks are excluded — they are invisible to the
+    /// client's verdict parser. Unparseable JSON yields an empty string.
+    /// </summary>
     public static string ExtractCompletionText(string json)
     {
         try
@@ -166,6 +207,12 @@ public static class Translator
 
     // ---- non-streaming completion → Anthropic message JSON ----
 
+    /// <summary>
+    /// Renders an OpenAI-shaped completion as an Anthropic <c>message</c> JSON
+    /// object, with a synthesized message id and the given input-token count.
+    /// Tool-call arguments that fail to parse degrade to an empty object
+    /// rather than failing the response.
+    /// </summary>
     public static string ComposeCompletionJson(ChatMessageOut m, string model, int inputTokens)
     {
         var content = new List<object>();
@@ -204,6 +251,19 @@ public static class Translator
 
 // ---- streaming relay: OpenAI SSE chunks → Anthropic SSE events ----
 
+/// <summary>
+/// Translates a stream of OpenAI SSE chunks into the Anthropic SSE event
+/// sequence Claude Code expects.
+/// </summary>
+/// <remarks>
+/// The two formats disagree on structure: OpenAI streams flat deltas, while
+/// Anthropic streams explicitly opened and closed indexed content blocks. This
+/// class holds the block bookkeeping — it assigns indices as text and tool
+/// calls first appear, and closes every block it opened. Call
+/// <see cref="StartAsync"/> once, <see cref="ChunkAsync"/> per upstream chunk,
+/// and <see cref="FinishAsync"/> once at the end; that order produces a valid
+/// event sequence.
+/// </remarks>
 public sealed class StreamRelay
 {
     private sealed class ToolBlockState
@@ -221,6 +281,16 @@ public sealed class StreamRelay
     private int _nextIndex;
     private int _textIndex = -1;
 
+    /// <summary>
+    /// Creates a relay that emits events for <paramref name="model"/>.
+    /// </summary>
+    /// <param name="model">Model id to report to the client (the registry id,
+    /// not the upstream's own).</param>
+    /// <param name="emit">
+    /// Callback receiving (event name, JSON data, cancellation token) — in
+    /// practice an <c>SseWriter</c>.
+    /// </param>
+    /// <param name="messageId">Message id override for tests; generated when null.</param>
     public StreamRelay(string model, Func<string, string, CancellationToken, Task> emit, string? messageId = null)
     {
         _model = model;
@@ -228,6 +298,11 @@ public sealed class StreamRelay
         _messageId = messageId ?? "msg_" + Guid.NewGuid().ToString("N")[..24];
     }
 
+    /// <summary>
+    /// Emits <c>message_start</c>, opening the response.
+    /// </summary>
+    /// <param name="inputTokens">Prompt tokens to report in the initial usage block.</param>
+    /// <param name="ct">Cancellation token.</param>
     public async Task StartAsync(int inputTokens, CancellationToken ct)
     {
         var ev = new MessageStartEvent("message_start", new MsgStartMessage(
@@ -236,6 +311,10 @@ public sealed class StreamRelay
         await _emit("message_start", JsonSerializer.Serialize(ev, Json.Snake), ct);
     }
 
+    /// <summary>
+    /// Translates one upstream chunk, opening content blocks the first time
+    /// text or a given tool call appears and emitting the matching deltas.
+    /// </summary>
     public async Task ChunkAsync(StreamChunk c, CancellationToken ct)
     {
         if (c.TextDelta is { Length: > 0 } text)
@@ -275,6 +354,18 @@ public sealed class StreamRelay
         }
     }
 
+    /// <summary>
+    /// Closes every block this relay opened, then emits
+    /// <c>message_delta</c> (stop reason and output usage) and
+    /// <c>message_stop</c>.
+    /// </summary>
+    /// <param name="finishReason">
+    /// The upstream's OpenAI finish reason; mapped through
+    /// <see cref="Translator.MapStopReason"/>. Pass an empty string to force
+    /// <c>end_turn</c>, as the classifier path does.
+    /// </param>
+    /// <param name="outputTokens">Completion tokens to report.</param>
+    /// <param name="ct">Cancellation token.</param>
     public async Task FinishAsync(string? finishReason, int outputTokens, CancellationToken ct)
     {
         foreach (var idx in _open)
