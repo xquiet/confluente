@@ -192,3 +192,35 @@ sequences; router and price-store behavior are unit-tested.
 working CA trust store for NuGet signatures; versions are pinned, HTTPS
 integrity remains) and `<UseAppHost>false</UseAppHost>` in the csproj skips
 the apphost pack whose distro RID the SDK cannot resolve. See spec §9.6.
+
+## Documentation
+
+Full documentation — architecture, routing model, configuration reference,
+wire compatibility, operations — is built with MkDocs from `docs/`:
+
+```sh
+pip install -r docs/requirements.txt
+mkdocs serve      # http://127.0.0.1:8000
+```
+
+## Contributing
+
+See [`CONTRIBUTING.md`](CONTRIBUTING.md). Contributions are accepted under the
+AGPL with a relicensing grant, so the project keeps the option of a commercial
+license later — the reasoning is in [`LICENSING.md`](LICENSING.md).
+
+## License
+
+Copyright © 2026 Matteo Pasotti.
+
+Confluente is free software under the **GNU Affero General Public License
+version 3 or later** (`AGPL-3.0-or-later`) — see [`LICENSE`](LICENSE).
+
+It is network-server software, so AGPL §13 applies: if you modify Confluente
+and let others reach it over a network, you must offer them the corresponding
+source of your modified version. Running an unmodified copy locally carries no
+obligation beyond keeping the notices.
+
+A commercial license may be offered alongside the AGPL in the future for users
+who cannot accept copyleft terms; see [`LICENSING.md`](LICENSING.md). Nothing
+in that plan reduces the AGPL rights granted here.
