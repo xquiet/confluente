@@ -281,6 +281,57 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             }
             return;
         }
+        catch (HttpRequestException ex) when (attempt == 0 && !ctx.Response.HasStarted)
+        {
+            // Connection-level failure — upstream never answered: DNS,
+            // connect refused, reset while sending. Same treatment as a
+            // provider error: strike it and re-route around it once.
+            failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow);
+            failovers.Add(modelId);
+            failedProviders.Add(modelDef.Provider);
+            Console.WriteLine($"[confluente] {modelDef.Provider}: connection failed ({ex.InnerException?.Message ?? ex.Message}) — failing over");
+        }
+        catch (HttpRequestException ex)
+        {
+            // Already streaming, or the failover attempt also failed to
+            // connect: surface a 529 (or an SSE error event) — the client
+            // retries 529s.
+            if (!ctx.Response.HasStarted)
+            {
+                ctx.Response.StatusCode = 529;
+                await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("overloaded_error",
+                    $"upstream {modelDef.Provider} unreachable: {Truncate(ex.InnerException?.Message ?? ex.Message, 200)}"), ct);
+            }
+            else
+            {
+                var sse = new SseWriter(ctx.Response.Body);
+                await sse.EventAsync("error", JsonSerializer.Serialize(ErrorEnvelope("overloaded_error",
+                    $"upstream {modelDef.Provider} unreachable: {Truncate(ex.InnerException?.Message ?? ex.Message, 200)}"), Json.Snake), CancellationToken.None);
+                await sse.DisposeAsync();
+            }
+            return;
+        }
+        catch (IOException ex) when (attempt == 0 && !ctx.Response.HasStarted)
+        {
+            // Transport broke mid-send (connection reset by peer while
+            // uploading the body) — no answer from upstream either.
+            failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow);
+            failovers.Add(modelId);
+            failedProviders.Add(modelDef.Provider);
+            Console.WriteLine($"[confluente] {modelDef.Provider} transport error ({ex.Message}) — failing over");
+        }
+        catch (IOException)
+        {
+            // Transport failure after the response started, or on the
+            // failover attempt: the stream is gone either way — nothing to
+            // write to.
+            return;
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested)
+        {
+            // Client went away — nothing to answer.
+            return;
+        }
     }
 });
 
