@@ -1,0 +1,39 @@
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# systemd USER unit. The gateway reads API key files from the user's home
+# and writes its ledger into the user's config directory, so it must run as
+# the user — never as a system service.
+#
+#   systemctl --user enable --now confluente
+#
+# To keep it running while logged out:
+#   sudo loginctl enable-linger $USER
+
+[Unit]
+Description=Confluente LLM gateway for Claude Code
+Documentation=file:///usr/share/doc/confluente/README.md
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/confluente
+Restart=on-failure
+RestartSec=5
+
+# The gateway needs no privilege beyond reading the user's own key files.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+ReadWritePaths=%h/.config/confluente
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+
+[Install]
+WantedBy=default.target
