@@ -1,0 +1,5 @@
+# Documentation toolchain. Pinned so a rebuild years from now still renders
+# the same site.
+mkdocs==1.6.1
+mkdocs-material==9.5.44
+pymdown-extensions==10.11.2

@@ -1,0 +1,209 @@
+# Configuration
+
+Three YAML files, all required. A missing one is a startup error rather than a
+silent empty config — a wrong `--config` directory is the usual cause.
+
+| File | Purpose |
+|---|---|
+| `gateway.yaml` | Bind, auth, ledger, routing defaults |
+| `providers.yaml` | Upstream endpoints and credentials |
+| `models.yaml` | The model registry |
+| `prices.json` | Fetched price store (generated) |
+| `prices.overrides.yaml` | Manual price pins (optional) |
+| `.force` | Global model pin (written by `force`) |
+
+Keys are `snake_case`. Relative paths resolve against the config directory, not
+the process working directory.
+
+## gateway.yaml
+
+```yaml
+bind: http://127.0.0.1:8787
+token: local-only-token
+default_model: auto
+ledger_dir: ledger
+dry_run: false
+price_ttl_days: 7
+auth_mode: both
+subscription_mode: auto
+classifier_subscription: off
+subscription_quota_limit: 50
+```
+
+### `bind`
+Listen address. Default `http://127.0.0.1:8787`.
+
+!!! danger "Loopback is the security model"
+    The gateway holds every configured provider key. A non-loopback bind
+    exposes them to anyone who can reach the port, behind nothing but a shared
+    static token. See [Security](../operations/security.md).
+
+### `token`
+Shared secret for `static` and `both` auth modes. Must match
+`ANTHROPIC_AUTH_TOKEN` in the client's environment.
+
+### `default_model`
+Global pin used when no `.force` file exists. `auto` (default) runs the two
+drivers; any registry id forces that model.
+
+### `ledger_dir`
+Where `requests.jsonl` is written. Relative to the config directory, so
+`ledger` means `config/ledger` no matter how the gateway was launched.
+
+### `dry_run`
+When `true`, the gateway answers with its routing decision and writes a ledger
+entry without calling any backend. No provider key needed. Default `false`.
+
+### `price_ttl_days`
+Age after which a fetched price is warned about at startup. Default `7`.
+
+### `auth_mode`
+`static` | `subscription` | `both` (default). See
+[Subscriptions](../concepts/subscriptions.md#how-the-credential-flows).
+
+### `subscription_mode`
+`auto` (default) | `on` | `off`. `auto` enables zero-cost ranking for
+subscription models when the `anthropic` provider is `auth: passthrough`.
+
+### `classifier_subscription`
+Whether permission-classifier requests may use the subscription. Default `off`
+— tiny frequent calls should not burn quota.
+
+### `subscription_quota_limit`
+Maximum subscription-billed requests per model per rolling five hours. `0`
+disables the soft filter; the 429 quarantine remains the real backstop.
+
+## providers.yaml
+
+A map of provider name to definition. The name is what `models.yaml` references
+in its `provider` field.
+
+```yaml
+deepseek:
+  api_base: https://api.deepseek.com
+  wire: openai
+  key_env: DEEPSEEK_API_KEY
+
+zai:
+  api_base: https://api.z.ai/api/anthropic
+  wire: anthropic
+  key_file: ~/.secrets/glm_mga.key
+
+anthropic:
+  api_base: https://api.anthropic.com
+  wire: anthropic
+  auth: passthrough
+  key_env: ANTHROPIC_API_KEY
+```
+
+### `api_base`
+Base URL. **The suffix convention differs by wire**, and getting it wrong
+produces confusing 404s:
+
+- `wire: openai` — the client appends `/v1/chat/completions`, so the base must
+  **not** include `/v1`. Use `https://api.deepseek.com`.
+- `wire: anthropic` — the client appends `/v1/messages`, so the base includes
+  whatever prefix the provider requires: `https://api.z.ai/api/anthropic`,
+  `https://api.moonshot.ai/anthropic`.
+
+### `wire`
+`openai` (Chat Completions, translated) or `anthropic` (Messages, relayed).
+
+### `auth`
+`key` (default) or `passthrough`. Passthrough forwards the client's OAuth
+bearer upstream; the provider key remains the fallback when the client sent
+none.
+
+### `key_env` / `key_file`
+See [Installation](../getting-started/installation.md#providing-api-keys).
+`key_file` wins where both are set. `~` expands to `$HOME`.
+
+## models.yaml
+
+A list. Order is irrelevant to routing.
+
+```yaml
+- id: deepseek-v4-flash
+  provider: deepseek
+  key_file: ~/.secrets/deepseekv4flash.key
+  context: 1000000
+  quality: 10
+  caps: [tool-use:basic, thinking, coding, speed:fast]
+  prices:
+    cost_in: 0.44
+    cost_out: 1.32
+    cache_hit_in: 0.014
+    off_peak_in: 0.22
+    off_peak_out: 0.66
+    off_peak_cache_hit_in: 0.007
+    peak_windows_utc:
+      - { start: 1, end: 4, days: weekdays }
+      - { start: 6, end: 10, days: weekdays }
+```
+
+### `id`
+Registry id. Also what is sent upstream and reported to clients — so it must be
+the provider's real model name.
+
+### `provider`
+Key into `providers.yaml`. A model whose provider is not configured is silently
+ineligible.
+
+### `context`
+Context window in tokens. Filter:
+`context >= estimated_prompt + max_tokens`.
+
+### `caps`
+Capability tags. Routing consults only `tool-use:basic`,
+`tool-use:reliable`, `thinking` and `vision`. Others (`coding`,
+`speed:fast`, …) are documentation for now.
+
+### `quality`
+Preference weight in the cost driver; default `1.0`. Ranking uses
+`cost / quality`, so above `1.0` makes a model *cheaper to the router* without
+changing what it actually costs. Values at or below `0.01` are clamped. See
+[Routing](../concepts/routing.md#the-quality-weight).
+
+### `prices`
+The seed price matrix. Overwritten in `prices.json` by `prices update` —
+see [Pricing](../concepts/pricing.md). Legacy flat `cost_in`/`cost_out` at the
+model level still work but are superseded by this block.
+
+### `thinking`
+How the model handles the Anthropic `thinking` parameter, on the `anthropic`
+wire only:
+
+| Value | Behavior |
+|---|---|
+| `flexible` (default) | Accepts enabled or disabled |
+| `always_on` | Rejects `thinking: disabled` (Z.ai GLM, error 1210) |
+| `requires_on` | Rejects `thinking: disabled` (Kimi K2.7/K2.6, 400) |
+
+The latter two get classifier requests rewritten — see
+[Classifier requests](../concepts/classifier.md).
+
+### `or_slug`
+OpenRouter slug, used only as a price fallback.
+
+### `key_file`
+Per-model key file, overriding the provider's. Useful where one provider
+account holds separate keys per model.
+
+### `subscription`
+Eligible for zero-cost ranking in subscription mode.
+
+### `disabled`
+Registered but off: never advertised by `/v1/models`, never chosen by `auto`.
+An explicit pin still reaches it — the way to park a model without deleting its
+configuration.
+
+## prices.overrides.yaml
+
+Optional. Anything here wins over fetched data permanently and is never
+considered stale.
+
+```yaml
+glm-5.3:
+  cost_in: 0.29
+  cost_out: 1.14
+```

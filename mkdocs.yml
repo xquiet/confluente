@@ -1,0 +1,113 @@
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+
+site_name: Confluente
+site_description: >-
+  Local gateway between Claude Code and a set of LLM APIs, routing on exactly
+  two drivers: API cost and model capabilities.
+site_author: Matteo Pasotti
+# Change this to your domain before the first publish; it is used for the
+# sitemap and canonical links.
+site_url: https://confluente.example.org/
+repo_url: https://github.com/xquiet/confluente
+repo_name: xquiet/confluente
+edit_uri: edit/master/docs/
+copyright: >-
+  Copyright &copy; 2026 Matteo Pasotti —
+  <a href="https://www.gnu.org/licenses/agpl-3.0.html">AGPL-3.0-or-later</a>
+
+theme:
+  name: material
+  language: en
+  icon:
+    repo: fontawesome/brands/git-alt
+  features:
+    - navigation.instant
+    - navigation.tracking
+    - navigation.sections
+    - navigation.top
+    - navigation.footer
+    - toc.follow
+    - content.code.copy
+    - content.code.annotate
+    - content.action.edit
+    - search.suggest
+    - search.highlight
+  palette:
+    - media: "(prefers-color-scheme)"
+      toggle:
+        icon: material/brightness-auto
+        name: Follow system theme
+    - media: "(prefers-color-scheme: light)"
+      scheme: default
+      primary: teal
+      accent: deep orange
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - media: "(prefers-color-scheme: dark)"
+      scheme: slate
+      primary: teal
+      accent: deep orange
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+nav:
+  - Home: index.md
+  - Getting started:
+      - Installation: getting-started/installation.md
+      - Quick start: getting-started/quickstart.md
+      - Claude Code wrappers: getting-started/wrappers.md
+  - Concepts:
+      - Architecture: concepts/architecture.md
+      - Routing: concepts/routing.md
+      - Pricing: concepts/pricing.md
+      - Subscriptions: concepts/subscriptions.md
+      - Classifier requests: concepts/classifier.md
+  - Reference:
+      - Configuration: reference/configuration.md
+      - HTTP API: reference/http-api.md
+      - CLI: reference/cli.md
+      - Ledger format: reference/ledger.md
+  - Operations:
+      - Running: operations/running.md
+      - Troubleshooting: operations/troubleshooting.md
+      - Security: operations/security.md
+  - Project:
+      - Contributing: project/contributing.md
+      - Licensing: project/licensing.md
+
+markdown_extensions:
+  - abbr
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.details
+  - pymdownx.highlight:
+      anchor_linenums: true
+      line_spans: __span
+  - pymdownx.inlinehilite
+  - pymdownx.snippets
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true
+
+plugins:
+  - search
+
+extra:
+  social:
+    - icon: fontawesome/brands/github
+      link: https://github.com/xquiet/confluente

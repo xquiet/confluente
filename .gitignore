@@ -13,3 +13,6 @@ obj/
 
 # Runtime request ledger (tokens/costs — data, not config)
 config/ledger/requests.jsonl
+
+# MkDocs build output
+site/
