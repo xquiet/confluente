@@ -18,6 +18,9 @@ as `confluente.spec`; the helper files it installs live here.
 The build has no network access, so the one NuGet dependency is vendored as a
 second source and restored from a local feed.
 
+The tarball is produced from a working checkout — there is no public release
+URL to download it from.
+
 ```sh
 # 1. Source tarball
 V=0.4.0

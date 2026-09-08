@@ -25,8 +25,9 @@ Summary:        Local gateway routing Claude Code across LLM APIs by cost and ca
 # distro's rpmlint license list accepts.
 License:        AGPLv3+
 Group:          Development/Other
-URL:            https://github.com/xquiet/confluente
-Source0:        %{url}/archive/v%{version}/%{name}-%{version}.tar.gz
+URL:            https://confluente.example.org/
+# Built from a source tarball produced locally; see packaging/README.md.
+Source0:        %{name}-%{version}.tar.gz
 # Vendored so the build resolves offline. Fetch with:
 #   curl -LO https://www.nuget.org/api/v2/package/YamlDotNet/16.1.3 \
 #     -o yamldotnet.16.1.3.nupkg

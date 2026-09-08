@@ -9,9 +9,9 @@ site_author: Matteo Pasotti
 # Change this to your domain before the first publish; it is used for the
 # sitemap and canonical links.
 site_url: https://confluente.example.org/
-repo_url: https://github.com/xquiet/confluente
-repo_name: xquiet/confluente
-edit_uri: edit/master/docs/
+# No repo_url: the source is not hosted on a public forge, and pointing at a
+# LAN host would only produce dead links for anyone reading the site. Add
+# repo_url/repo_name/edit_uri here if that changes.
 copyright: >-
   Copyright &copy; 2026 Matteo Pasotti —
   <a href="https://www.gnu.org/licenses/agpl-3.0.html">AGPL-3.0-or-later</a>
@@ -19,8 +19,6 @@ copyright: >-
 theme:
   name: material
   language: en
-  icon:
-    repo: fontawesome/brands/git-alt
   features:
     - navigation.instant
     - navigation.tracking
@@ -30,7 +28,6 @@ theme:
     - toc.follow
     - content.code.copy
     - content.code.annotate
-    - content.action.edit
     - search.suggest
     - search.highlight
   palette:
@@ -106,8 +103,3 @@ markdown_extensions:
 
 plugins:
   - search
-
-extra:
-  social:
-    - icon: fontawesome/brands/github
-      link: https://github.com/xquiet/confluente
