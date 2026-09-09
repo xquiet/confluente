@@ -153,14 +153,17 @@ public static class Translator
     /// Anthropic clients ship ECMA-flavored patterns — lookaheads and Unicode
     /// property classes (<c>\p{Cc}</c>) — that stricter upstream validators
     /// (DeepSeek reported "is not a &quot;regex&quot;") refuse to compile.
-    /// Schemas without either construct pass through untouched.
+    /// Schemas without any such construct pass through untouched.
     /// </remarks>
     public static JsonElement SanitizeSchema(JsonElement schema)
     {
         var raw = schema.GetRawText();
         if (!raw.Contains(@"\p{", StringComparison.Ordinal)
+            && !raw.Contains(@"\P{", StringComparison.Ordinal)
             && !raw.Contains("(?!", StringComparison.Ordinal)
-            && !raw.Contains("(?=", StringComparison.Ordinal))
+            && !raw.Contains("(?=", StringComparison.Ordinal)
+            && !raw.Contains(@"\u0", StringComparison.Ordinal)
+            && !raw.Contains(@"\x{", StringComparison.Ordinal))
             return schema;
         return RewriteSchemaNode(schema);
     }
@@ -173,9 +176,17 @@ public static class Translator
             {
                 var obj = new Dictionary<string, JsonElement>();
                 foreach (var p in node.EnumerateObject())
-                    obj[p.Name] = p.Name == "pattern" && p.Value.ValueKind == JsonValueKind.String
-                        ? JsonSerializer.SerializeToElement(SanitizePattern(p.Value.GetString() ?? ""))
-                        : RewriteSchemaNode(p.Value);
+                {
+                    if (p.Name == "pattern" && p.Value.ValueKind == JsonValueKind.String)
+                    {
+                        var clean = SanitizePattern(p.Value.GetString() ?? "");
+                        if (clean != null)
+                            obj[p.Name] = JsonSerializer.SerializeToElement(clean);
+                        // else: no portable spelling — the pattern is dropped
+                        continue;
+                    }
+                    obj[p.Name] = RewriteSchemaNode(p.Value);
+                }
                 return JsonSerializer.SerializeToElement(obj);
             }
             case JsonValueKind.Array:
@@ -191,12 +202,20 @@ public static class Translator
     }
 
     /// <summary>
-    /// Drops zero-width lookahead groups (<c>(?!…)</c>, <c>(?=…)</c>) — a
-    /// naming-convention hint the model infers from the description anyway —
-    /// and expands Unicode property classes to literal code-point ranges,
-    /// which Python-flavored regex engines compile.
+    /// Rewrites one regex into the lowest-common-denominator subset (RE2-flavored:
+    /// no lookaround, no <c>\p{…}</c>, no <c>\uXXXX</c>) that every upstream
+    /// validator compiles. Returns null when the pattern cannot be expressed in
+    /// that subset and must be dropped from the schema — the model still sees the
+    /// description, and the client enforces the pattern on its side.
     /// </summary>
-    public static string SanitizePattern(string pattern)
+    /// <remarks>
+    /// Lookaround groups are removed outright (a naming hint the model infers
+    /// anyway); <c>\p{Cc}</c> expands to literal <c>\xNN</c> ranges while the
+    /// remaining property classes (<c>Cf</c>/<c>Zl</c>/<c>Zp</c>) and above-ASCII
+    /// code points have no portable spelling and widen to nothing. A final
+    /// compile check guarantees the output is a valid regex.
+    /// </remarks>
+    public static string? SanitizePattern(string pattern)
     {
         var sb = new System.Text.StringBuilder();
         for (var i = 0; i < pattern.Length; i++)
@@ -211,35 +230,72 @@ public static class Translator
         }
         var s = sb.ToString();
 
-        if (!s.Contains(@"\p{", StringComparison.Ordinal))
-            return s;
+        // RE2-only forms; nothing portable to map them to
+        if (s.Contains(@"\x{", StringComparison.Ordinal))
+            return null;
 
-        var sb2 = new System.Text.StringBuilder();
-        for (var i = 0; i < s.Length; i++)
+        if (s.Contains(@"\p{", StringComparison.Ordinal) || s.Contains(@"\P{", StringComparison.Ordinal))
         {
-            if (i + 2 < s.Length && s[i] == '\\' && s[i + 1] == 'p' && s[i + 2] == '{')
+            var sb2 = new System.Text.StringBuilder();
+            for (var i = 0; i < s.Length; i++)
             {
-                var end = s.IndexOf('}', i + 3);
-                if (end > i + 3 && UnicodePropertyRanges.TryGetValue(s[(i + 3)..end], out var ranges))
+                if (i + 2 < s.Length && s[i] == '\\' && s[i + 1] is 'p' or 'P' && s[i + 2] == '{')
                 {
-                    sb2.Append(ranges);
-                    i = end;
+                    var end = s.IndexOf('}', i + 3);
+                    if (end > i + 3 && UnicodePropertyRanges.TryGetValue(s[(i + 3)..end], out var ranges))
+                    {
+                        sb2.Append(ranges);
+                        i = end;
+                        continue;
+                    }
+                    return null; // unknown property class: no portable spelling
+                }
+                sb2.Append(s[i]);
+            }
+            s = sb2.ToString();
+        }
+
+        // \uXXXX survives JSON decoding as literal text; RE2 wants \xHH for the
+        // ASCII range and offers no portable form above it
+        if (s.Contains(@"\u", StringComparison.Ordinal))
+        {
+            var sb3 = new System.Text.StringBuilder();
+            for (var i = 0; i < s.Length; i++)
+            {
+                if (i + 5 < s.Length && s[i] == '\\' && s[i + 1] == 'u' && IsHex4(s, i + 2))
+                {
+                    var cp = Convert.ToInt32(s.Substring(i + 2, 4), 16);
+                    if (cp > 0xFF) return null;
+                    sb3.Append(@"\x").Append(cp.ToString("X2"));
+                    i += 5;
                     continue;
                 }
+                sb3.Append(s[i]);
             }
-            sb2.Append(s[i]);
+            s = sb3.ToString();
         }
-        return sb2.ToString();
+
+        try { _ = new System.Text.RegularExpressions.Regex(s); }
+        catch (ArgumentException)
+        {
+            return null; // never ship a pattern upstream can't compile
+        }
+        return s;
     }
 
-    // Property classes seen in Anthropic client schemas, expanded to the
-    // ranges Python-flavored engines accept inside a character class.
+    private static bool IsHex4(string s, int start) =>
+        start + 4 <= s.Length && s.Substring(start, 4).All(Uri.IsHexDigit);
+
+    // Property classes seen in Anthropic client schemas, mapped to what the
+    // common regex subset accepts inside a character class. Cc is fully
+    // ASCII-expressible; the rest match only non-ASCII code points, so they
+    // widen to nothing rather than break the pattern.
     private static readonly Dictionary<string, string> UnicodePropertyRanges = new()
     {
         ["Cc"] = @"\x00-\x1f\x7f-\x9f",
-        ["Cf"] = @"\u00ad\u0600-\u0605\u061c\u06dd\u070f\u08e2\u180e\u200b-\u200f\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb",
-        ["Zl"] = @"\u2028",
-        ["Zp"] = @"\u2029",
+        ["Cf"] = "",
+        ["Zl"] = "",
+        ["Zp"] = "",
     };
 
     // Returns the index of the ')' closing the group opened at
