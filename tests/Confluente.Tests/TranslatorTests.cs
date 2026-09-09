@@ -58,8 +58,8 @@ public class TranslatorTests
         Assert.DoesNotContain(@"\p{", namePattern);
         Assert.DoesNotContain(@"\u", namePattern);
         // Cc expands to \xNN ranges; Cf/Zl/Zp have no portable spelling and
-        // widen away; lookahead gone; length bound and literal tail kept
-        Assert.Equal("^[^\\x00-\\x1f\\x7f-\\x9f\"\\\\./[\\]]{1,200}$", namePattern);
+        // widen away; lookahead gone; bare [ inside the class escaped for RE2
+        Assert.Equal("^[^\\x00-\\x1f\\x7f-\\x9f\"\\\\./\\[\\]]{1,200}$", namePattern);
 
         // nested pattern inside items[] also rewritten, lookahead dropped
         var nested = schema.GetProperty("properties").GetProperty("items")
@@ -84,6 +84,11 @@ public class TranslatorTests
         Assert.Null(Translator.SanitizePattern("^\\x{2028}$"));
         // ASCII \u converts to \x
         Assert.Equal("^\\xE9$", Translator.SanitizePattern("^\\u00e9$"));
+        // bare [ inside a class is a literal for RE2 — escaped
+        Assert.Equal("^[a\\[b]+$", Translator.SanitizePattern("^[a[b]+$"));
+        // ] right after [ or [^ stays literal and does not close the class
+        Assert.Equal("^[\\]a]+$", Translator.SanitizePattern("^[]a]+$"));
+        Assert.Equal("^[^\\]a]+$", Translator.SanitizePattern("^[^]a]+$"));
     }
 
     [Fact]

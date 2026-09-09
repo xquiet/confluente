@@ -150,22 +150,31 @@ public static class Translator
     /// into the regex subset all OpenAI-compat providers accept.
     /// </summary>
     /// <remarks>
-    /// Anthropic clients ship ECMA-flavored patterns — lookaheads and Unicode
-    /// property classes (<c>\p{Cc}</c>) — that stricter upstream validators
-    /// (DeepSeek reported "is not a &quot;regex&quot;") refuse to compile.
-    /// Schemas without any such construct pass through untouched.
+    /// Anthropic clients ship ECMA-flavored patterns — lookaheads, Unicode
+    /// property classes (<c>\p{Cc}</c>), bare <c>[</c> inside classes — that
+    /// stricter upstream validators (DeepSeek reported "is not a
+    /// &quot;regex&quot;") refuse to compile. Schemas without any tool-supplied
+    /// pattern come back byte-identical.
     /// </remarks>
-    public static JsonElement SanitizeSchema(JsonElement schema)
+    public static JsonElement SanitizeSchema(JsonElement schema) =>
+        HasPattern(schema) ? RewriteSchemaNode(schema) : schema;
+
+    private static bool HasPattern(JsonElement node)
     {
-        var raw = schema.GetRawText();
-        if (!raw.Contains(@"\p{", StringComparison.Ordinal)
-            && !raw.Contains(@"\P{", StringComparison.Ordinal)
-            && !raw.Contains("(?!", StringComparison.Ordinal)
-            && !raw.Contains("(?=", StringComparison.Ordinal)
-            && !raw.Contains(@"\u0", StringComparison.Ordinal)
-            && !raw.Contains(@"\x{", StringComparison.Ordinal))
-            return schema;
-        return RewriteSchemaNode(schema);
+        if (node.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var p in node.EnumerateObject())
+                if ((p.Name == "pattern" && p.Value.ValueKind == JsonValueKind.String)
+                    || HasPattern(p.Value))
+                    return true;
+        }
+        else if (node.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in node.EnumerateArray())
+                if (HasPattern(item))
+                    return true;
+        }
+        return false;
     }
 
     private static JsonElement RewriteSchemaNode(JsonElement node)
@@ -275,12 +284,62 @@ public static class Translator
             s = sb3.ToString();
         }
 
+        s = EscapeBracketInClass(s);
+
         try { _ = new System.Text.RegularExpressions.Regex(s); }
         catch (ArgumentException)
         {
             return null; // never ship a pattern upstream can't compile
         }
         return s;
+    }
+
+    // RE2/Go rejects a bare '[' inside a character class ("missing closing ]")
+    // where ECMA and Python treat it as a literal — escape it. A ']' directly
+    // after '[' or '[^' is likewise a literal under RE2 semantics, so it does
+    // not close the class.
+    private static string EscapeBracketInClass(string s)
+    {
+        var sb = new System.Text.StringBuilder(s.Length + 8);
+        var inClass = false;
+        var justOpened = false;
+        for (var i = 0; i < s.Length; i++)
+        {
+            var c = s[i];
+            if (c == '\\' && i + 1 < s.Length)
+            {
+                sb.Append(c).Append(s[i + 1]);
+                i++;
+                continue;
+            }
+            if (!inClass)
+            {
+                if (c == '[')
+                {
+                    inClass = true;
+                    justOpened = true;
+                }
+                sb.Append(c);
+                continue;
+            }
+            if (c == '[')
+            {
+                sb.Append(@"\[");
+                justOpened = false;
+            }
+            else if (c == ']')
+            {
+                if (justOpened) sb.Append(@"\]"); // literal ] — engines disagree on []…
+                else { sb.Append(c); inClass = false; }
+                justOpened = false;
+            }
+            else
+            {
+                if (c != '^' || !justOpened) justOpened = false; // [^ keeps it open
+                sb.Append(c);
+            }
+        }
+        return sb.ToString();
     }
 
     private static bool IsHex4(string s, int start) =>
