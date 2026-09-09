@@ -102,6 +102,14 @@ install -p -m 0644 publish/Confluente.xml       %{buildroot}%{_confluente_lib}/
 
 install -D -p -m 0755 packaging/confluente.sh   %{buildroot}%{_bindir}/confluente
 
+# Interactive launcher for Claude Code against the gateway: checks for the
+# claude CLI, brings the gateway up if it is not answering (the user unit,
+# or a temporary instance it stops again on exit), exports the routing
+# environment and runs claude. Its environment dies with the child process,
+# so the calling shell stays clean.
+install -D -p -m 0755 packaging/confluente-claude.sh \
+    %{buildroot}%{_bindir}/confluente-claude
+
 # Packaged defaults, copied into the user's config directory on first run.
 # No key material here: the YAML names a key_file path or an environment
 # variable, never a value.
@@ -113,12 +121,6 @@ install -p -m 0644 config/models.yaml           %{buildroot}%{_sysconfdir}/%{nam
 # User unit, not a system one: the gateway reads the user's key files.
 install -D -p -m 0644 packaging/confluente.service \
     %{buildroot}%{_userunitdir}/%{name}.service
-
-# Shell wrappers for launching Claude Code against the gateway. Executable
-# because it carries a shebang and prints usage when run directly, though it
-# is normally sourced from a shell rc file.
-install -D -p -m 0755 tools/ccgw.sh \
-    %{buildroot}%{_datadir}/%{name}/ccgw.sh
 
 # Manual page, generated here rather than carried in the source tree.
 install -d %{buildroot}%{_mandir}/man1
@@ -186,10 +188,69 @@ Full documentation in
 EOF
 chmod 0644 %{buildroot}%{_mandir}/man1/confluente.1
 
+cat > %{buildroot}%{_mandir}/man1/confluente-claude.1 <<'EOF'
+.TH CONFLUENTE-CLAUDE 1 "2026" "confluente %{version}" "User Commands"
+.SH NAME
+confluente\-claude \- run Claude Code against the local Confluente gateway
+.SH SYNOPSIS
+.B confluente-claude
+.RI [ model ]
+.RI [ claude-argument... ]
+.br
+.B confluente-claude \-s
+.RI [ claude-argument... ]
+.SH DESCRIPTION
+.B confluente-claude
+launches
+.BR claude (1)
+already pointed at the local Confluente gateway. The bind address and token
+are read from the gateway's own configuration, so no secret is duplicated.
+The script runs as a child process: the
+.B ANTHROPIC_*
+and
+.B CLAUDE_CODE_*
+variables it sets die with it and the calling shell stays clean.
+.PP
+If the gateway is not answering, the script asks to bring one up: the
+.B confluente.service
+user unit when systemd offers it, otherwise a temporary gateway that is
+stopped again when the session ends.
+.SH ARGUMENTS
+.TP
+.I model
+Model id to request, e.g.
+.B qwen3.8-max
+or
+.B kimi-k3
+(default: \fBauto\fR, the gateway's two-driver routing). Inside a session,
+\fB/model <id>\fR switches model without restarting.
+.TP
+.B \-s\fR, \fB\-\-subscription
+Subscription session: claude authenticates with its own OAuth token (run
+.B claude setup-token
+once) and the gateway forwards it to the Anthropic provider, billing against
+a Claude Pro/Max subscription. No static token is sent.
+.PP
+Everything else is passed to
+.B claude
+untouched.
+.SH FILES
+.TP
+.I $XDG_CONFIG_HOME/confluente/gateway.yaml
+Gateway bind and token (override with
+.BR $CONFLUENTE_CONFIG );
+falls back to
+.IR /etc/confluente/gateway.yaml .
+.SH SEE ALSO
+.BR confluente (1)
+EOF
+chmod 0644 %{buildroot}%{_mandir}/man1/confluente-claude.1
+
 %files
 %license LICENSE
 %doc README.md NOTICE LICENSING.md CONTRIBUTING.md spec.md
 %{_bindir}/confluente
+%{_bindir}/confluente-claude
 %dir %{_confluente_lib}
 %{_confluente_lib}/*.dll
 %{_confluente_lib}/*.json
@@ -199,6 +260,5 @@ chmod 0644 %{buildroot}%{_mandir}/man1/confluente.1
 %config(noreplace) %{_sysconfdir}/%{name}/providers.yaml
 %config(noreplace) %{_sysconfdir}/%{name}/models.yaml
 %{_userunitdir}/%{name}.service
-%dir %{_datadir}/%{name}
-%{_datadir}/%{name}/ccgw.sh
 %{_mandir}/man1/confluente.1*
+%{_mandir}/man1/confluente-claude.1*

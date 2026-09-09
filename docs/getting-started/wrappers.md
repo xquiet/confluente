@@ -1,11 +1,37 @@
 # Claude Code wrappers
 
-`tools/ccgw.sh` defines shell functions that launch Claude Code already pointed
-at the gateway. They read the bind address and token from the gateway's own
-`config/gateway.yaml`, so no secret is duplicated, and they refuse to launch if
-the gateway is not answering.
+Two ways to launch Claude Code already pointed at the gateway:
 
-## Install
+- **`confluente-claude`** — a standalone command shipped by the RPM. Nothing to
+  source, nothing leaks into your shell.
+- **`tools/ccgw.sh`** — shell functions for a checkout of this repository,
+  sourced from `~/.bashrc`.
+
+Both read the bind address and token from the gateway's own `gateway.yaml`, so
+no secret is duplicated, and both refuse to launch if the gateway is not
+answering.
+
+## The packaged launcher
+
+`confluente-claude` (see `confluente-claude(1)`) runs as a child process: the
+`ANTHROPIC_*` and `CLAUDE_CODE_*` variables it sets die with it, leaving the
+calling shell untouched.
+
+```sh
+confluente-claude                  # auto — two-driver routing
+confluente-claude qwen3.8-max      # pin a model
+confluente-claude -s --continue    # subscription session, resume last
+```
+
+The first argument that does not begin with `-` is the model id; everything
+else is passed to `claude` untouched. Inside a session, `/model <id>` switches
+model without restarting.
+
+When the gateway is not answering, the launcher offers to bring one up: it
+starts the `confluente.service` user unit if systemd provides it, otherwise it
+starts a temporary gateway itself and stops it again when the session ends.
+
+## The repo wrappers
 
 Source it from your `~/.bashrc`:
 
@@ -16,7 +42,7 @@ source "$HOME/Workspace/experiments/confluente/tools/ccgw.sh"
 Run the script directly (rather than sourcing it) to print the list of
 wrappers.
 
-## The wrappers
+## The functions
 
 | Command | Model | Notes |
 |---|---|---|
