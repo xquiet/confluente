@@ -11,6 +11,91 @@ namespace Confluente.Tests;
 
 public class TranslatorTests
 {
+    // The name pattern Claude Code ships on its Artifact tool: ECMA lookahead
+    // plus Unicode property classes, rejected by stricter upstream validators.
+    private const string ArtifactPattern =
+        "^(?!__.*__$)[^\\p{Cc}\\p{Cf}\\p{Zl}\\p{Zp}\"\\\\./[\\]]{1,200}$";
+
+    [Fact]
+    public void ToChat_SanitizesToolSchemaPatterns()
+    {
+        var req = new AnthropicRequest
+        {
+            Model = "claude-sonnet-4-5",
+            MaxTokens = 64,
+            Messages =
+            [
+                new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") }
+            ],
+            Tools =
+            [
+                new AnthropicTool
+                {
+                    Name = "Artifact",
+                    InputSchema = JsonSerializer.SerializeToElement(new
+                    {
+                        type = "object",
+                        properties = new
+                        {
+                            display_name = new { type = "string", pattern = ArtifactPattern },
+                            items = new
+                            {
+                                type = "array",
+                                items = new { type = "string", pattern = "^(?!foo$).*$" }
+                            }
+                        }
+                    })
+                }
+            ]
+        };
+
+        var chat = Translator.ToChat(req, "deepseek-chat");
+        var schema = chat.Tools![0].Function.Parameters;
+
+        var namePattern = schema.GetProperty("properties")
+            .GetProperty("display_name").GetProperty("pattern").GetString()!;
+        Assert.DoesNotContain("(?!", namePattern);
+        Assert.DoesNotContain(@"\p{", namePattern);
+        Assert.Equal(
+            "^[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u08e2\\u180e" +
+            "\\u200b-\\u200f\\u2060-\\u2064\\u2066-\\u206f\\ufeff\\ufff9-\\ufffb\\u2028\\u2029\"\\\\./[\\]]{1,200}$",
+            namePattern);
+
+        // nested pattern inside items[] also rewritten, lookahead dropped
+        var nested = schema.GetProperty("properties").GetProperty("items")
+            .GetProperty("items").GetProperty("pattern").GetString()!;
+        Assert.Equal("^.*$", nested);
+
+        // the rewritten name pattern still matches the names it must
+        var rx = new System.Text.RegularExpressions.Regex(namePattern);
+        Assert.Matches(rx, "Artifact");
+        Assert.Matches(rx, "my-artifact_1");
+        Assert.DoesNotMatch(rx, "bad/name");
+    }
+
+    [Fact]
+    public void ToChat_LeavesPlainSchemaUntouched()
+    {
+        var schema = JsonSerializer.SerializeToElement(new
+        {
+            type = "object",
+            properties = new { path = new { type = "string", pattern = "^[a-z]+$" } }
+        });
+        var req = new AnthropicRequest
+        {
+            Model = "claude-sonnet-4-5",
+            MaxTokens = 64,
+            Messages =
+            [
+                new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") }
+            ],
+            Tools = [new AnthropicTool { Name = "grep", InputSchema = schema }]
+        };
+
+        var chat = Translator.ToChat(req, "deepseek-chat");
+        Assert.True(JsonElement.DeepEquals(schema, chat.Tools![0].Function.Parameters));
+    }
+
     [Fact]
     public async Task StreamRelay_TextStream_EmitsAnthropicEventSequence()
     {
