@@ -73,6 +73,16 @@ public sealed class ChatMessage
     /// <summary>On a <c>tool</c>-role message, the call this result answers.</summary>
     [JsonPropertyName("tool_call_id"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ToolCallId { get; set; }
+
+    /// <summary>
+    /// The assistant's reasoning, when thinking mode is on. DeepSeek rejects
+    /// the follow-up request of a tool-call turn with "The
+    /// <c>reasoning_content</c> in the thinking mode must be passed back to
+    /// the API" unless the turn's thinking travels here; mapped from the
+    /// Anthropic <c>thinking</c> blocks the client echoes in history.
+    /// </summary>
+    [JsonPropertyName("reasoning_content"), JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReasoningContent { get; set; }
 }
 
 /// <summary>One tool invocation requested by the model.</summary>
@@ -140,9 +150,12 @@ public sealed record ToolCallDelta(int Index, string? Id, string? Name, string? 
 /// <param name="FinishReason">Set on the final chunk of a choice.</param>
 /// <param name="PromptTokens">Prompt tokens; null until the usage chunk.</param>
 /// <param name="CompletionTokens">Completion tokens; null until the usage chunk.</param>
+/// <param name="ReasoningDelta">Appended thinking text, if any (DeepSeek's
+/// <c>reasoning_content</c> delta; some providers spell it <c>reasoning</c>).</param>
 public sealed record StreamChunk(
     string? TextDelta, List<ToolCallDelta> ToolDeltas,
-    string? FinishReason, int? PromptTokens, int? CompletionTokens);
+    string? FinishReason, int? PromptTokens, int? CompletionTokens,
+    string? ReasoningDelta = null);
 
 /// <summary>A parsed non-streaming completion.</summary>
 /// <param name="Content">Assistant text, if any.</param>
@@ -150,9 +163,12 @@ public sealed record StreamChunk(
 /// <param name="FinishReason">The OpenAI finish reason.</param>
 /// <param name="PromptTokens">Reported prompt tokens.</param>
 /// <param name="CompletionTokens">Reported completion tokens.</param>
+/// <param name="ReasoningContent">The assistant's thinking text, when the
+/// model reports one.</param>
 public sealed record ChatMessageOut(
     string? Content, List<ToolCall>? ToolCalls,
-    string? FinishReason, int? PromptTokens, int? CompletionTokens);
+    string? FinishReason, int? PromptTokens, int? CompletionTokens,
+    string? ReasoningContent = null);
 
 /// <summary>
 /// Parsers for OpenAI-compat response bodies. Defensive throughout: every
@@ -181,6 +197,10 @@ public static class OpenAiWire
             {
                 if (delta.TryGetProperty("content", out var ct) && ct.ValueKind == JsonValueKind.String)
                     chunk = chunk with { TextDelta = ct.GetString() };
+                if (delta.TryGetProperty("reasoning_content", out var rc) && rc.ValueKind == JsonValueKind.String)
+                    chunk = chunk with { ReasoningDelta = rc.GetString() };
+                else if (delta.TryGetProperty("reasoning", out var r2) && r2.ValueKind == JsonValueKind.String)
+                    chunk = chunk with { ReasoningDelta = r2.GetString() };
                 if (delta.TryGetProperty("tool_calls", out var tcs))
                 {
                     foreach (var tc in tcs.EnumerateArray())
@@ -240,10 +260,13 @@ public static class OpenAiWire
             }
         }
         string? fr = choice.TryGetProperty("finish_reason", out var frEl) && frEl.ValueKind == JsonValueKind.String ? frEl.GetString() : null;
+        string? reasoning =
+            msg.TryGetProperty("reasoning_content", out var rc) && rc.ValueKind == JsonValueKind.String ? rc.GetString() :
+            msg.TryGetProperty("reasoning", out var r2) && r2.ValueKind == JsonValueKind.String ? r2.GetString() : null;
         int? pt = root.TryGetProperty("usage", out var u) && u.ValueKind == JsonValueKind.Object
             && u.TryGetProperty("prompt_tokens", out var p) && p.ValueKind == JsonValueKind.Number ? p.GetInt32() : null;
         int? ct2 = root.TryGetProperty("usage", out var u2) && u2.ValueKind == JsonValueKind.Object
             && u2.TryGetProperty("completion_tokens", out var q) && q.ValueKind == JsonValueKind.Number ? q.GetInt32() : null;
-        return new ChatMessageOut(content, calls.Count > 0 ? calls : null, fr, pt, ct2);
+        return new ChatMessageOut(content, calls.Count > 0 ? calls : null, fr, pt, ct2, reasoning);
     }
 }

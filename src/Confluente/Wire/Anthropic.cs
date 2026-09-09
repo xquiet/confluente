@@ -216,6 +216,30 @@ public sealed record TextDelta(string Type, string Text);
 /// <param name="PartialJson">A fragment of the arguments JSON.</param>
 public sealed record InputJsonDelta(string Type, string PartialJson);
 
+/// <summary>The opening shape of a thinking content block.</summary>
+/// <remarks>
+/// Upstream reasoning arrives without an Anthropic signature — the signature
+/// only makes sense to the provider that produced it, and every consumer of
+/// these blocks (this gateway included) ignores it.
+/// </remarks>
+public sealed record ThinkingBlockStart(string Type, string Thinking);
+
+/// <summary>An incremental thinking delta.</summary>
+/// <param name="Type">Always <c>thinking_delta</c>.</param>
+/// <param name="Thinking">The appended reasoning fragment.</param>
+public sealed record ThinkingDelta(string Type, string Thinking);
+
+/// <summary>The signature close-out of a thinking block.</summary>
+/// <param name="Type">Always <c>signature_delta</c>.</param>
+/// <param name="Signature">Placeholder — no upstream exists to verify it.</param>
+public sealed record SignatureDelta(string Type, string Signature);
+
+/// <summary>A complete thinking block in a non-streaming message.</summary>
+/// <param name="Type">Always <c>thinking</c>.</param>
+/// <param name="Thinking">The full reasoning text.</param>
+/// <param name="Signature">Placeholder — see <see cref="ThinkingBlockStart"/>.</param>
+public sealed record ThinkingBlock(string Type, string Thinking, string Signature);
+
 /// <summary>The <c>content_block_delta</c> SSE event.</summary>
 /// <param name="Type">Event type discriminator.</param>
 /// <param name="Index">Block index the delta applies to.</param>
