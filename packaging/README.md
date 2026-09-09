@@ -11,6 +11,7 @@ as `confluente.spec`; the helper files it installs live here.
 | File | Installed as |
 |---|---|
 | `confluente.sh` | `/usr/bin/confluente` |
+| `confluente-claude.sh` | `/usr/bin/confluente-claude` |
 | `confluente.service` | `/usr/lib/systemd/user/confluente.service` |
 
 ## Building

@@ -44,12 +44,21 @@ If Claude Code doesn't see `auto` in the model list, add
 
 The auth token must match `token:` in `config/gateway.yaml`.
 
-Ready-made wrappers (`ccgw`, `ccglm`, …) do all of the above for you — see
-[Claude Code wrappers](#claude-code-wrappers).
+Ready-made wrappers do all of the above for you — see
+[Claude Code wrappers](#claude-code-wrappers). The RPM ships a standalone
+launcher, `confluente-claude`; a source checkout provides the shell functions
+below.
 
 ## Claude Code wrappers
 
-Bash functions that point Claude Code at the gateway:
+**Packaged install:** `confluente-claude [model] [args…]` — a self-contained
+launcher that checks for the `claude` CLI, starts the gateway if it is not
+answering (user unit, else a temporary instance it stops on exit), sets the
+routing environment and runs Claude Code; nothing leaks into your shell.
+`confluente-claude -s` starts a subscription session. See
+`confluente-claude(1)`.
+
+**Source checkout:** Bash functions that point Claude Code at the gateway:
 [`tools/ccgw.sh`](tools/ccgw.sh). Install by sourcing from `~/.bashrc` (the
 script versions with the repo, docs and all):
 

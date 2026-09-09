@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Confluente — Claude Code gateway wrappers (see README "Claude Code wrappers").
 #
-# Source this from ~/.bashrc:
+# Source this from ~/.bashrc (packaged installs ship a standalone launcher,
+# /usr/bin/confluente-claude, instead):
 #   source "$HOME/Workspace/experiments/confluente/tools/ccgw.sh"
 #
 # Each wrapper points Claude Code at the local gateway. bind/token are read
