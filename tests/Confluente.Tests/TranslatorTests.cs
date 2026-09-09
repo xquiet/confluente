@@ -56,10 +56,10 @@ public class TranslatorTests
             .GetProperty("display_name").GetProperty("pattern").GetString()!;
         Assert.DoesNotContain("(?!", namePattern);
         Assert.DoesNotContain(@"\p{", namePattern);
-        Assert.Equal(
-            "^[^\\x00-\\x1f\\x7f-\\x9f\\u00ad\\u0600-\\u0605\\u061c\\u06dd\\u070f\\u08e2\\u180e" +
-            "\\u200b-\\u200f\\u2060-\\u2064\\u2066-\\u206f\\ufeff\\ufff9-\\ufffb\\u2028\\u2029\"\\\\./[\\]]{1,200}$",
-            namePattern);
+        Assert.DoesNotContain(@"\u", namePattern);
+        // Cc expands to \xNN ranges; Cf/Zl/Zp have no portable spelling and
+        // widen away; lookahead gone; length bound and literal tail kept
+        Assert.Equal("^[^\\x00-\\x1f\\x7f-\\x9f\"\\\\./[\\]]{1,200}$", namePattern);
 
         // nested pattern inside items[] also rewritten, lookahead dropped
         var nested = schema.GetProperty("properties").GetProperty("items")
@@ -71,6 +71,54 @@ public class TranslatorTests
         Assert.Matches(rx, "Artifact");
         Assert.Matches(rx, "my-artifact_1");
         Assert.DoesNotMatch(rx, "bad/name");
+    }
+
+    [Fact]
+    public void SanitizePattern_DropsUnportablePatterns()
+    {
+        // unknown property class
+        Assert.Null(Translator.SanitizePattern("^\\p{Lu}{1,200}$"));
+        // code point above ASCII in \u form
+        Assert.Null(Translator.SanitizePattern("^\\u263a$"));
+        // RE2-only \x{...}
+        Assert.Null(Translator.SanitizePattern("^\\x{2028}$"));
+        // ASCII \u converts to \x
+        Assert.Equal("^\\xE9$", Translator.SanitizePattern("^\\u00e9$"));
+    }
+
+    [Fact]
+    public void ToChat_DropsPatternWhenUnportable()
+    {
+        var req = new AnthropicRequest
+        {
+            Model = "claude-sonnet-4-5",
+            MaxTokens = 64,
+            Messages =
+            [
+                new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") }
+            ],
+            Tools =
+            [
+                new AnthropicTool
+                {
+                    Name = "Case",
+                    InputSchema = JsonSerializer.SerializeToElement(new
+                    {
+                        type = "object",
+                        properties = new
+                        {
+                            name = new { type = "string", pattern = "^\\p{Lu}+$", maxLength = 64 }
+                        }
+                    })
+                }
+            ]
+        };
+
+        var chat = Translator.ToChat(req, "deepseek-chat");
+        var prop = chat.Tools![0].Function.Parameters
+            .GetProperty("properties").GetProperty("name");
+        Assert.False(prop.TryGetProperty("pattern", out _)); // dropped
+        Assert.True(prop.TryGetProperty("maxLength", out _)); // siblings kept
     }
 
     [Fact]
