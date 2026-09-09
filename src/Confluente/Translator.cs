@@ -107,7 +107,7 @@ public static class Translator
                 {
                     Name = t.Name,
                     Description = t.Description,
-                    Parameters = t.InputSchema
+                    Parameters = SanitizeSchema(t.InputSchema)
                 }
             }).ToList();
         req.ToolChoice = MapToolChoice(r.ToolChoice);
@@ -141,6 +141,132 @@ public static class Translator
             "tool" => new { type = "function", function = new { name = tc.Value.GetProperty("name").GetString() } },
             _ => null
         };
+    }
+
+    // ---- tool schema sanitization for OpenAI-compat providers ----
+
+    /// <summary>
+    /// Rewrites every JSON Schema <c>pattern</c> under <paramref name="schema"/>
+    /// into the regex subset all OpenAI-compat providers accept.
+    /// </summary>
+    /// <remarks>
+    /// Anthropic clients ship ECMA-flavored patterns — lookaheads and Unicode
+    /// property classes (<c>\p{Cc}</c>) — that stricter upstream validators
+    /// (DeepSeek reported "is not a &quot;regex&quot;") refuse to compile.
+    /// Schemas without either construct pass through untouched.
+    /// </remarks>
+    public static JsonElement SanitizeSchema(JsonElement schema)
+    {
+        var raw = schema.GetRawText();
+        if (!raw.Contains(@"\p{", StringComparison.Ordinal)
+            && !raw.Contains("(?!", StringComparison.Ordinal)
+            && !raw.Contains("(?=", StringComparison.Ordinal))
+            return schema;
+        return RewriteSchemaNode(schema);
+    }
+
+    private static JsonElement RewriteSchemaNode(JsonElement node)
+    {
+        switch (node.ValueKind)
+        {
+            case JsonValueKind.Object:
+            {
+                var obj = new Dictionary<string, JsonElement>();
+                foreach (var p in node.EnumerateObject())
+                    obj[p.Name] = p.Name == "pattern" && p.Value.ValueKind == JsonValueKind.String
+                        ? JsonSerializer.SerializeToElement(SanitizePattern(p.Value.GetString() ?? ""))
+                        : RewriteSchemaNode(p.Value);
+                return JsonSerializer.SerializeToElement(obj);
+            }
+            case JsonValueKind.Array:
+            {
+                var arr = new List<JsonElement>();
+                foreach (var item in node.EnumerateArray())
+                    arr.Add(RewriteSchemaNode(item));
+                return JsonSerializer.SerializeToElement(arr);
+            }
+            default:
+                return node;
+        }
+    }
+
+    /// <summary>
+    /// Drops zero-width lookahead groups (<c>(?!…)</c>, <c>(?=…)</c>) — a
+    /// naming-convention hint the model infers from the description anyway —
+    /// and expands Unicode property classes to literal code-point ranges,
+    /// which Python-flavored regex engines compile.
+    /// </summary>
+    public static string SanitizePattern(string pattern)
+    {
+        var sb = new System.Text.StringBuilder();
+        for (var i = 0; i < pattern.Length; i++)
+        {
+            if (i + 2 < pattern.Length && pattern[i] == '(' && pattern[i + 1] == '?'
+                && pattern[i + 2] is '=' or '!')
+            {
+                i = SkipGroup(pattern, i);
+                continue;
+            }
+            sb.Append(pattern[i]);
+        }
+        var s = sb.ToString();
+
+        if (!s.Contains(@"\p{", StringComparison.Ordinal))
+            return s;
+
+        var sb2 = new System.Text.StringBuilder();
+        for (var i = 0; i < s.Length; i++)
+        {
+            if (i + 2 < s.Length && s[i] == '\\' && s[i + 1] == 'p' && s[i + 2] == '{')
+            {
+                var end = s.IndexOf('}', i + 3);
+                if (end > i + 3 && UnicodePropertyRanges.TryGetValue(s[(i + 3)..end], out var ranges))
+                {
+                    sb2.Append(ranges);
+                    i = end;
+                    continue;
+                }
+            }
+            sb2.Append(s[i]);
+        }
+        return sb2.ToString();
+    }
+
+    // Property classes seen in Anthropic client schemas, expanded to the
+    // ranges Python-flavored engines accept inside a character class.
+    private static readonly Dictionary<string, string> UnicodePropertyRanges = new()
+    {
+        ["Cc"] = @"\x00-\x1f\x7f-\x9f",
+        ["Cf"] = @"\u00ad\u0600-\u0605\u061c\u06dd\u070f\u08e2\u180e\u200b-\u200f\u2060-\u2064\u2066-\u206f\ufeff\ufff9-\ufffb",
+        ["Zl"] = @"\u2028",
+        ["Zp"] = @"\u2029",
+    };
+
+    // Returns the index of the ')' closing the group opened at
+    // <paramref name="open"/>; escaped characters and parens inside a
+    // character class do not count. Unbalanced input drops the rest.
+    private static int SkipGroup(string pattern, int open)
+    {
+        var depth = 0;
+        var inClass = false;
+        for (var i = open; i < pattern.Length; i++)
+        {
+            var c = pattern[i];
+            if (c == '\\' && i + 1 < pattern.Length) { i++; continue; }
+            if (inClass)
+            {
+                if (c == ']') inClass = false;
+                continue;
+            }
+            if (c == '[') inClass = true;
+            else if (c == '(') depth++;
+            else if (c == ')')
+            {
+                depth--;
+                if (depth == 0) return i;
+            }
+        }
+        return pattern.Length - 1;
     }
 
     // ---- token estimate (M0 heuristic; SharpToken calibration comes with the price store) ----
