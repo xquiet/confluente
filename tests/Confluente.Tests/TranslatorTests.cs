@@ -161,6 +161,92 @@ public class TranslatorTests
         await RunFixture("deepseek_tools_stream.sse", "deepseek_tools_expected.sse", 10, "tool_calls", 5);
     }
 
+    [Fact]
+    public async Task StreamRelay_ReasoningStream_MapsToThinkingBlocks()
+    {
+        await RunFixture("deepseek_reasoning_stream.sse", "deepseek_reasoning_expected.sse", 24, "stop", 8);
+    }
+
+    [Fact]
+    public void ToChat_AssistantThinking_TravelsAsReasoningContentOnToolCalls()
+    {
+        // DeepSeek thinking mode rejects the follow-up request of a tool-call
+        // turn replayed without reasoning_content — the client echoes the
+        // thinking block the gateway streamed, and it must reach upstream.
+        var req = new AnthropicRequest
+        {
+            Model = "deepseek-chat",
+            MaxTokens = 64,
+            Messages =
+            [
+                new AnthropicMessage
+                {
+                    Role = "assistant",
+                    Content = JsonDocument.Parse("""
+                        [{"type":"thinking","thinking":"sum 2+2 first","signature":"sig"},
+                         {"type":"tool_use","id":"toolu_1","name":"calc","input":{"a":2}}]
+                        """).RootElement.Clone()
+                },
+                new AnthropicMessage
+                {
+                    Role = "user",
+                    Content = JsonDocument.Parse("""
+                        [{"type":"tool_result","tool_use_id":"toolu_1","content":"4"}]
+                        """).RootElement.Clone()
+                }
+            ]
+        };
+
+        var chat = Translator.ToChat(req, "deepseek-chat");
+        var callMsg = chat.Messages.Single(m => m.ToolCalls != null);
+        Assert.Equal("sum 2+2 first", callMsg.ReasoningContent);
+        Assert.Null(chat.Messages.Single(m => m.Role == "tool").ReasoningContent);
+
+        var body = JsonSerializer.Serialize(chat, Json.OpenAi);
+        using var bodyDoc = JsonDocument.Parse(body);
+        Assert.Equal("sum 2+2 first",
+            bodyDoc.RootElement.GetProperty("messages")[0].GetProperty("reasoning_content").GetString());
+    }
+
+    [Fact]
+    public void ToChat_AssistantWithoutThinking_SerializesNoReasoningContent()
+    {
+        var req = new AnthropicRequest
+        {
+            Model = "deepseek-chat",
+            MaxTokens = 64,
+            Messages =
+            [
+                new AnthropicMessage
+                {
+                    Role = "assistant",
+                    Content = JsonDocument.Parse(
+                        """[{"type":"tool_use","id":"toolu_1","name":"calc","input":{"a":2}}]""").RootElement.Clone()
+                }
+            ]
+        };
+
+        var chat = Translator.ToChat(req, "deepseek-chat");
+        Assert.Null(chat.Messages[0].ReasoningContent);
+        var body = JsonSerializer.Serialize(chat, Json.OpenAi);
+        Assert.DoesNotContain("reasoning_content", body);
+    }
+
+    [Fact]
+    public void ComposeCompletionJson_Reasoning_BecomesLeadingThinkingBlock()
+    {
+        var out2 = new ChatMessageOut("4", null, "stop", 10, 5, ReasoningContent: "sum 2+2 first");
+        var json = Translator.ComposeCompletionJson(out2, "deepseek-chat", 10);
+
+        using var doc = JsonDocument.Parse(json);
+        var content = doc.RootElement.GetProperty("content");
+        Assert.Equal(2, content.GetArrayLength());
+        var thinking = content[0];
+        Assert.Equal("thinking", thinking.GetProperty("type").GetString());
+        Assert.Equal("sum 2+2 first", thinking.GetProperty("thinking").GetString());
+        Assert.Equal("text", content[1].GetProperty("type").GetString());
+    }
+
     private static async Task RunFixture(string inputFile, string expectedFile, int inputTokens, string finishReason, int outputTokens)
     {
         var fixture = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "Fixtures", inputFile));

@@ -29,7 +29,9 @@ public static class Translator
     /// an assistant turn carrying both text and <c>tool_use</c> blocks splits
     /// into two messages, because the OpenAI shape puts tool calls in their own
     /// field; and <c>tool_result</c> blocks inside a user turn become separate
-    /// <c>tool</c>-role messages.
+    /// <c>tool</c>-role messages. Assistant <c>thinking</c> blocks travel as
+    /// <c>reasoning_content</c> on the tool-call message — thinking-mode
+    /// providers (DeepSeek) reject its absence.
     /// </remarks>
     public static ChatRequest ToChat(AnthropicRequest r, string model)
     {
@@ -55,12 +57,20 @@ public static class Translator
             if (m.Role == "assistant")
             {
                 string? text = null;
+                string? reasoning = null;
                 var calls = new List<ToolCall>();
                 foreach (var b in m.Content.EnumerateArray())
                 {
                     var type = b.GetProperty("type").GetString();
                     if (type == "text")
                         text = b.GetProperty("text").GetString();
+                    else if (type == "thinking")
+                    {
+                        var t = b.TryGetProperty("thinking", out var th) && th.ValueKind == JsonValueKind.String
+                            ? th.GetString() : null;
+                        if (!string.IsNullOrEmpty(t))
+                            reasoning = reasoning == null ? t : reasoning + "\n" + t;
+                    }
                     else if (type == "tool_use")
                         calls.Add(new ToolCall
                         {
@@ -75,7 +85,16 @@ public static class Translator
                 if (text != null)
                     msgs.Add(new ChatMessage { Role = "assistant", Content = JsonSerializer.SerializeToElement(text) });
                 if (calls.Count > 0)
-                    msgs.Add(new ChatMessage { Role = "assistant", Content = null, ToolCalls = calls });
+                    msgs.Add(new ChatMessage
+                    {
+                        Role = "assistant",
+                        Content = null,
+                        ToolCalls = calls,
+                        // DeepSeek thinking mode refuses a tool-call turn replayed
+                        // without its reasoning ("The `reasoning_content` in the
+                        // thinking mode must be passed back to the API")
+                        ReasoningContent = reasoning
+                    });
             }
             else // user message, possibly carrying tool_result blocks
             {
@@ -457,6 +476,8 @@ public static class Translator
     public static string ComposeCompletionJson(ChatMessageOut m, string model, int inputTokens)
     {
         var content = new List<object>();
+        if (!string.IsNullOrEmpty(m.ReasoningContent))
+            content.Add(new ThinkingBlock("thinking", m.ReasoningContent, ""));
         if (m.Content is { Length: > 0 } t)
             content.Add(new TextBlock("text", t));
         if (m.ToolCalls != null)
@@ -521,6 +542,7 @@ public sealed class StreamRelay
     private readonly List<int> _open = new();
     private int _nextIndex;
     private int _textIndex = -1;
+    private int _reasoningIndex = -1;
 
     /// <summary>
     /// Creates a relay that emits events for <paramref name="model"/>.
@@ -554,12 +576,35 @@ public sealed class StreamRelay
 
     /// <summary>
     /// Translates one upstream chunk, opening content blocks the first time
-    /// text or a given tool call appears and emitting the matching deltas.
+    /// reasoning, text or a given tool call appears and emitting the matching
+    /// deltas. A thinking block stays open while <c>reasoning</c> deltas flow
+    /// and is signed and closed the moment answer content arrives.
     /// </summary>
     public async Task ChunkAsync(StreamChunk c, CancellationToken ct)
     {
+        if (c.ReasoningDelta is { Length: > 0 } reasoning)
+        {
+            if (_textIndex >= 0)
+            {
+                // interleaved thinking: park the text block, resume with a new one
+                await CloseBlockAsync(_textIndex, ct);
+                _textIndex = -1;
+            }
+            if (_reasoningIndex < 0)
+            {
+                _reasoningIndex = _nextIndex++;
+                _open.Add(_reasoningIndex);
+                var start = new BlockStartEvent("content_block_start", _reasoningIndex,
+                    new ThinkingBlockStart("thinking", ""));
+                await _emit("content_block_start", JsonSerializer.Serialize(start, Json.Snake), ct);
+            }
+            var rd = new DeltaEvent("content_block_delta", _reasoningIndex,
+                new ThinkingDelta("thinking_delta", reasoning));
+            await _emit("content_block_delta", JsonSerializer.Serialize(rd, Json.Snake), ct);
+        }
         if (c.TextDelta is { Length: > 0 } text)
         {
+            await SealThinkingAsync(ct);
             if (_textIndex < 0)
             {
                 _textIndex = _nextIndex++;
@@ -570,6 +615,8 @@ public sealed class StreamRelay
             var d = new DeltaEvent("content_block_delta", _textIndex, new TextDelta("text_delta", text));
             await _emit("content_block_delta", JsonSerializer.Serialize(d, Json.Snake), ct);
         }
+        if (c.ToolDeltas.Count > 0)
+            await SealThinkingAsync(ct);
         foreach (var td in c.ToolDeltas)
         {
             if (!_tools.TryGetValue(td.Index, out var st))
@@ -593,6 +640,25 @@ public sealed class StreamRelay
                 await _emit("content_block_delta", JsonSerializer.Serialize(d, Json.Snake), ct);
             }
         }
+    }
+
+    // Anthropic thinking blocks close with a signature delta before the stop;
+    // no upstream exists to verify one, so the placeholder travels empty.
+    private async Task SealThinkingAsync(CancellationToken ct)
+    {
+        if (_reasoningIndex < 0) return;
+        var sd = new DeltaEvent("content_block_delta", _reasoningIndex,
+            new SignatureDelta("signature_delta", ""));
+        await _emit("content_block_delta", JsonSerializer.Serialize(sd, Json.Snake), ct);
+        await CloseBlockAsync(_reasoningIndex, ct);
+        _reasoningIndex = -1;
+    }
+
+    private async Task CloseBlockAsync(int index, CancellationToken ct)
+    {
+        _open.Remove(index);
+        var ev = new BlockStopEvent("content_block_stop", index);
+        await _emit("content_block_stop", JsonSerializer.Serialize(ev, Json.Snake), ct);
     }
 
     /// <summary>

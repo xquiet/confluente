@@ -50,6 +50,38 @@ public class WireTests
     }
 
     [Fact]
+    public void ParseChunk_ReasoningContentDelta_IsRead()
+    {
+        // DeepSeek thinking mode streams the reasoning separately from the
+        // answer; some OpenAI-compat providers spell the field `reasoning`.
+        var deepseek = OpenAiWire.ParseChunk(
+            "{\"choices\":[{\"delta\":{\"reasoning_content\":\"ponder\"}}]}");
+        Assert.Equal("ponder", deepseek.ReasoningDelta);
+
+        var generic = OpenAiWire.ParseChunk(
+            "{\"choices\":[{\"delta\":{\"reasoning\":\"muse\"}}]}");
+        Assert.Equal("muse", generic.ReasoningDelta);
+
+        // reasoning and answer can share one chunk; neither is lost
+        var both = OpenAiWire.ParseChunk(
+            "{\"choices\":[{\"delta\":{\"reasoning_content\":\"think\",\"content\":\"act\"}}]}");
+        Assert.Equal("think", both.ReasoningDelta);
+        Assert.Equal("act", both.TextDelta);
+    }
+
+    [Fact]
+    public void ParseCompletion_ReasoningContent_IsRead()
+    {
+        var out2 = OpenAiWire.ParseCompletion("""
+            {"choices":[{"message":{"role":"assistant","content":"4","reasoning_content":"sum 2+2 first"},
+             "finish_reason":"stop"}],
+             "usage":{"prompt_tokens":10,"completion_tokens":5}}
+            """);
+        Assert.Equal("sum 2+2 first", out2.ReasoningContent);
+        Assert.Equal("4", out2.Content);
+    }
+
+    [Fact]
     public void Request_StreamAbsent_IsNull_AndSerializesWithoutStream()
     {
         // Classifier calls use the SDK's NON-streaming create(): no stream
