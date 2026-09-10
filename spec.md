@@ -15,9 +15,10 @@ scales a model's effective cost, not a third driver.
 Confluente is a small local HTTP service that sits between the Claude Code CLI
 and the user's three cloud providers, with a strict division of labor:
 
-- **Backends (phase 1).** DeepSeek (`api.deepseek.com`, OpenAI-compatible),
-  Z.ai GLM (`api.z.ai/api/anthropic`, **Anthropic-native**), Kimi/Moonshot
-  (`api.moonshot.ai/v1`, OpenAI-compatible). API keys live in a local vault,
+- **Backends (phase 1).** DeepSeek (`api.deepseek.com/anthropic`,
+  **Anthropic-native**), Z.ai GLM (`api.z.ai/api/anthropic`,
+  **Anthropic-native**), Kimi/Moonshot (`api.moonshot.ai/anthropic`,
+  **Anthropic-native**). API keys live in a local vault,
   pooled per provider.
 - **Gateway.** The only decision-maker. Routes each request to the *cheapest
   model that can actually do the job* — capability filter first (fed by request
@@ -43,7 +44,12 @@ divides the cost score (§4.3), never ranks separately.
 2. **The provider set is translator-friendly.** Z.ai serves the Anthropic
    Messages API natively (zero translation); DeepSeek and Kimi speak
    OpenAI-compatible chat completions, so **one** Anthropic⇄OpenAI translator
-   covers two of three providers.
+   covers two of three providers. (Update: DeepSeek also ships an
+   Anthropic-native leg and moved onto it — OpenAI-wire translation of
+   thinking-mode histories proved lossy: Claude Code sessions carry tool-call
+   turns with no thinking material, which DeepSeek's thinking mode rejects.
+   The translator stays for OpenAI-compat providers without a native leg,
+   e.g. OpenRouter.)
 3. **Prior art proves the plumbing** — claude-code-router routes Claude Code
    across providers through this exact seam; LiteLLM's `/v1/messages` is used
    the same way. The two-driver decision surface plus the local price store is
@@ -70,9 +76,9 @@ divides the cost score (§4.3), never ranks separately.
        │          │                      │
 ┌──────▼─────┐ ┌──▼───────────────┐ ┌────▼──────────────┐
 │ Z.ai (GLM) │ │ DeepSeek         │ │ Kimi (Moonshot)   │
-│ Anthropic- │ │ OpenAI-compat    │ │ OpenAI-compat     │
+│ Anthropic- │ │ Anthropic-native │ │ Anthropic-compat  │
 │ native     │ │ api.deepseek.com │ │ api.moonshot.ai   │
-│ api.z.ai   │ │                  │ │ (CN: moonshot.cn) │
+│ api.z.ai   │ │ /anthropic       │ │ /anthropic        │
 └────────────┘ └──────────────────┘ └───────────────────┘
 ```
 
@@ -109,8 +115,8 @@ Emulates the subset of the Messages API Claude Code uses:
 # providers.yaml
 providers:
   deepseek:
-    api_base: https://api.deepseek.com     # OpenAI-compat /v1/chat/completions
-    wire: openai
+    api_base: https://api.deepseek.com/anthropic  # Anthropic-native /v1/messages
+    wire: anthropic
   zai:
     api_base: https://api.z.ai/api/anthropic   # Anthropic-native /v1/messages
     wire: anthropic
@@ -262,7 +268,8 @@ against the API. The *only* gateway state is the per-session escalation flag
 
 ### 4.4 Translator (Anthropic Messages ⇄ OpenAI Chat Completions)
 
-The Z.ai leg forwards unchanged (Anthropic-native). For DeepSeek and Kimi:
+The Z.ai, DeepSeek and Kimi legs forward unchanged (Anthropic-native). For
+OpenAI-compat providers (OpenRouter and friends):
 
 Request mapping: `system` → system message; tool definitions pass through;
 `tool_result` blocks → assistant `tool_calls` message + `role:"tool"` message;

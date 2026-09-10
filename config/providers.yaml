@@ -5,11 +5,19 @@
 #
 # api_base convention: for wire: openai the client appends
 # /v1/chat/completions, so the base must NOT include the /v1 suffix
-# (e.g. https://api.deepseek.com, not .../v1). The zai anthropic leg
-# appends /v1/messages, so its base includes /api/anthropic.
+# (e.g. https://openrouter.ai/api, not .../v1). The anthropic legs
+# append /v1/messages, so their bases include the anthropic path
+# (zai /api/anthropic, deepseek /anthropic, kimi /anthropic).
+
+# DeepSeek — Anthropic-native leg (https://api-docs.deepseek.com/guides/anthropic_api);
+# the client appends /v1/messages. Moved off the openai wire: thinking-mode
+# 400s on replayed histories ("The `reasoning_content` in the thinking mode
+# must be passed back to the API") are unfixable there — Claude Code sessions
+# carry tool-call turns with no thinking material to pass back. The native
+# endpoint manages thinking server-side.
 deepseek:
-  api_base: https://api.deepseek.com
-  wire: openai
+  api_base: https://api.deepseek.com/anthropic
+  wire: anthropic
   key_env: DEEPSEEK_API_KEY
   # key_file: ~/.secrets/deepseek.key   # alternative to key_env
 

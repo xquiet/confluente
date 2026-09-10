@@ -17,7 +17,7 @@
 #   requires_on rejects thinking:disabled with a 400 (same classifier
 #               treatment as always_on)
 # The openai wire doesn't map thinking, so the field only matters for the
-# anthropic-leg providers (zai, kimi, qwen).
+# anthropic-leg providers (deepseek, zai, kimi, qwen).
 #
 # quality: preference weight in the cost driver (default 1.0). Ranking score
 # = cost / quality, so >1 lowers the model's effective cost. Deepseek gets
