@@ -163,4 +163,31 @@ public class WireTests
         // system text (14 chars) + raw message JSON — heuristic chars/4
         Assert.InRange(est, 3, 6);
     }
+
+    [Fact]
+    public void EstimateInputTokens_ToolWithoutInputSchema_DoesNotThrow()
+    {
+        // a tool sent with no input_schema leaves InputSchema at ValueKind.Undefined
+        var req = new AnthropicRequest
+        {
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } },
+            Tools = new() { new AnthropicTool { Name = "no_schema", Description = "d" } }
+        };
+        Assert.True(Translator.EstimateInputTokens(req) >= 1);
+    }
+
+    [Fact]
+    public void ToChat_ToolWithoutInputSchema_SerializesAsEmptyObjectSchema()
+    {
+        var req = new AnthropicRequest
+        {
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } },
+            Tools = new() { new AnthropicTool { Name = "no_schema", Description = "d" } }
+        };
+        var chat = Translator.ToChat(req, "deepseek-v4-flash");
+        var fn = Assert.Single(chat.Tools!).Function;
+        Assert.Equal("object", fn.Parameters.GetProperty("type").GetString());
+        // the default JsonElement cannot be written — serialization must not throw
+        Assert.Contains("no_schema", JsonSerializer.Serialize(chat));
+    }
 }

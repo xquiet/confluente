@@ -173,10 +173,17 @@ public static class Translator
     /// property classes (<c>\p{Cc}</c>), bare <c>[</c> inside classes — that
     /// stricter upstream validators (DeepSeek reported "is not a
     /// &quot;regex&quot;") refuse to compile. Schemas without any tool-supplied
-    /// pattern come back byte-identical.
+    /// pattern come back byte-identical. A tool that arrived with no
+    /// <c>input_schema</c> at all gets the empty parameter object, since the
+    /// default <see cref="JsonElement"/> cannot be written to the wire.
     /// </remarks>
     public static JsonElement SanitizeSchema(JsonElement schema) =>
-        HasPattern(schema) ? RewriteSchemaNode(schema) : schema;
+        schema.ValueKind == JsonValueKind.Undefined ? EmptySchema
+        : HasPattern(schema) ? RewriteSchemaNode(schema) : schema;
+
+    // {"type":"object","properties":{}} — an OpenAI-shaped no-argument tool
+    private static readonly JsonElement EmptySchema =
+        JsonSerializer.SerializeToElement(new { type = "object", properties = new { } });
 
     private static bool HasPattern(JsonElement node)
     {
@@ -405,6 +412,11 @@ public static class Translator
 
     // ---- token estimate (M0 heuristic; SharpToken calibration comes with the price store) ----
 
+    // A tool sent with no input_schema leaves the property at its default
+    // (ValueKind.Undefined), on which GetRawText() throws.
+    private static int SchemaLength(JsonElement schema) =>
+        schema.ValueKind == JsonValueKind.Undefined ? 0 : schema.GetRawText().Length;
+
     /// <summary>
     /// Estimates the prompt size in tokens, counting system text, message
     /// content and tool schemas at roughly four characters per token.
@@ -419,7 +431,7 @@ public static class Translator
     {
         var chars = (SystemText(r.System)?.Length ?? 0)
             + r.Messages.Sum(m => m.Content.ToString().Length)
-            + (r.Tools?.Sum(t => t.InputSchema.GetRawText().Length + t.Name.Length + (t.Description?.Length ?? 0)) ?? 0);
+            + (r.Tools?.Sum(t => SchemaLength(t.InputSchema) + t.Name.Length + (t.Description?.Length ?? 0)) ?? 0);
         return Math.Max(1, chars / 4);
     }
 
