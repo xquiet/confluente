@@ -91,8 +91,8 @@ in its `provider` field.
 
 ```yaml
 deepseek:
-  api_base: https://api.deepseek.com
-  wire: openai
+  api_base: https://api.deepseek.com/anthropic
+  wire: anthropic
   key_env: DEEPSEEK_API_KEY
 
 zai:
@@ -112,9 +112,10 @@ Base URL. **The suffix convention differs by wire**, and getting it wrong
 produces confusing 404s:
 
 - `wire: openai` — the client appends `/v1/chat/completions`, so the base must
-  **not** include `/v1`. Use `https://api.deepseek.com`.
+  **not** include `/v1`. Use `https://openrouter.ai/api`.
 - `wire: anthropic` — the client appends `/v1/messages`, so the base includes
   whatever prefix the provider requires: `https://api.z.ai/api/anthropic`,
+  `https://api.deepseek.com/anthropic`,
   `https://api.moonshot.ai/anthropic`.
 
 ### `wire`

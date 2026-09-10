@@ -55,8 +55,8 @@ Then point at it from `providers.yaml` (per provider) or `models.yaml`
 
 ```yaml
 deepseek:
-  api_base: https://api.deepseek.com
-  wire: openai
+  api_base: https://api.deepseek.com/anthropic
+  wire: anthropic
   key_file: ~/.secrets/deepseek.key
 ```
 
