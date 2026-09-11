@@ -303,13 +303,20 @@ public sealed class AnthropicNativeClient
     private readonly string _xApp;
     private readonly string _beta;
     private readonly string _version;
+    private readonly bool _stripThinking;
 
     /// <summary>Creates a client for one anthropic-wire provider.</summary>
     /// <param name="http">Shared HTTP client; its timeout should be infinite for streaming.</param>
     /// <param name="apiBase">Provider base URL.</param>
     /// <param name="apiKey">Bearer credential — a provider key or the client's passthrough OAuth token. Never logged.</param>
     /// <param name="headers">Client headers to replay upstream; defaults are applied when null.</param>
-    public AnthropicNativeClient(HttpClient http, string apiBase, string apiKey, NativeRequestHeaders? headers = null)
+    /// <param name="stripThinking">
+    /// Whether assistant-history <c>thinking</c> blocks are stripped before
+    /// relay. True (default) for providers that validate thinking signatures;
+    /// false for providers like DeepSeek that require the blocks back.
+    /// </param>
+    public AnthropicNativeClient(HttpClient http, string apiBase, string apiKey,
+        NativeRequestHeaders? headers = null, bool stripThinking = true)
     {
         _http = http;
         _apiBase = apiBase;
@@ -317,6 +324,7 @@ public sealed class AnthropicNativeClient
         _xApp = string.IsNullOrWhiteSpace(headers?.XApp) ? "cli" : headers.XApp;
         _beta = BetaHeaders.Merge(headers?.Beta);
         _version = string.IsNullOrWhiteSpace(headers?.Version) ? "" : headers.Version;
+        _stripThinking = stripThinking;
     }
 
     private void ApplyHeaders(HttpRequestMessage request)
@@ -347,7 +355,7 @@ public sealed class AnthropicNativeClient
         // re-route.
         req = JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
         NativeRelay.NormalizeToolChoice(req);
-        NativeRelay.StripThinkingBlocks(req);
+        if (_stripThinking) NativeRelay.StripThinkingBlocks(req);
         req.Model = modelId;
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
@@ -418,7 +426,7 @@ public sealed class AnthropicNativeClient
         // re-route (see StreamAsync)
         req = JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
         NativeRelay.NormalizeToolChoice(req);
-        NativeRelay.StripThinkingBlocks(req);
+        if (_stripThinking) NativeRelay.StripThinkingBlocks(req);
         req.Model = modelId;
         req.Stream = false;
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");

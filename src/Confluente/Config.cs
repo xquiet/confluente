@@ -128,6 +128,20 @@ public sealed class ProviderDef
     /// <see cref="KeyEnv"/>.
     /// </summary>
     public string KeyFile { get; set; } = "";
+
+    /// <summary>
+    /// Whether the anthropic-native leg strips <c>thinking</c> blocks from
+    /// assistant history before relaying upstream (default <c>true</c>).
+    /// </summary>
+    /// <remarks>
+    /// Providers that validate thinking-block signatures (Z.ai) reject
+    /// client-synthesized ones, so the blocks must go. DeepSeek's thinking
+    /// mode takes the opposite stance — assistant history must carry its
+    /// thinking blocks back ("The `content[].thinking` in the thinking mode
+    /// must be passed back to the API") — so such providers set
+    /// <c>strip_thinking: false</c>.
+    /// </remarks>
+    public bool StripThinking { get; set; } = true;
 }
 
 /// <summary>

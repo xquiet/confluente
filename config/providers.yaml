@@ -14,10 +14,14 @@
 # 400s on replayed histories ("The `reasoning_content` in the thinking mode
 # must be passed back to the API") are unfixable there — Claude Code sessions
 # carry tool-call turns with no thinking material to pass back. The native
-# endpoint manages thinking server-side.
+# endpoint manages thinking server-side. Thinking mode also requires the
+# assistant history's thinking blocks be replayed verbatim ("The
+# `content[].thinking` in the thinking mode must be passed back to the API"),
+# so the native leg's default thinking-strip stays off here.
 deepseek:
   api_base: https://api.deepseek.com/anthropic
   wire: anthropic
+  strip_thinking: false
   key_env: DEEPSEEK_API_KEY
   # key_file: ~/.secrets/deepseek.key   # alternative to key_env
 

@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Net;
+using System.Net.Http;
+using System.Text;
 using System.Text.Json;
 using Confluente.Providers;
 using Confluente.Wire;
@@ -132,5 +135,60 @@ public class NativeRelayTests
         };
         NativeRelay.StripThinkingBlocks(clean);
         Assert.Single(clean.Messages[0].Content.EnumerateArray()); // unchanged
+    }
+
+    private sealed class CapturingHandler : HttpMessageHandler
+    {
+        public string? Captured;
+
+        protected override async Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken ct)
+        {
+            Captured = await request.Content!.ReadAsStringAsync(ct);
+            return new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"id\":\"msg_x\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\"," +
+                    "\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"," +
+                    "\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}", Encoding.UTF8, "application/json")
+            };
+        }
+    }
+
+    private static AnthropicRequest HistoryWithThinking() => new()
+    {
+        Messages = new()
+        {
+            new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") },
+            new AnthropicMessage
+            {
+                Role = "assistant",
+                Content = JsonSerializer.SerializeToElement(new object[]
+                {
+                    new { type = "thinking", thinking = "prior", signature = "sig" },
+                    new { type = "text", text = "back" }
+                })
+            },
+            new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("next") }
+        }
+    };
+
+    [Fact]
+    public async Task CompleteAsync_DefaultStripsThinking_FromOutboundBody()
+    {
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k");
+        await client.CompleteAsync(HistoryWithThinking(), "m", CancellationToken.None);
+        Assert.DoesNotContain("\"thinking\"", handler.Captured);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_StripThinkingFalse_KeepsThinking_ForDeepSeekThinkingMode()
+    {
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k", stripThinking: false);
+        await client.CompleteAsync(HistoryWithThinking(), "m", CancellationToken.None);
+        Assert.Contains("\"type\":\"thinking\"", handler.Captured);
+        Assert.Contains("\"prior\"", handler.Captured);
     }
 }
