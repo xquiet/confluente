@@ -177,9 +177,16 @@ public sealed class AnthropicTool
 /// </summary>
 public sealed class UndefinedInputSchemaConverter : JsonConverter<JsonElement>
 {
+    /// <summary>
+    /// Passes the schema JSON through unchanged.
+    /// </summary>
     public override JsonElement Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
         JsonElement.ParseValue(ref reader);
 
+    /// <summary>
+    /// Writes the schema, substituting the no-argument object schema when the
+    /// property is at its default (<see cref="JsonValueKind.Undefined"/>).
+    /// </summary>
     public override void Write(Utf8JsonWriter writer, JsonElement value, JsonSerializerOptions options)
     {
         if (value.ValueKind == JsonValueKind.Undefined)
