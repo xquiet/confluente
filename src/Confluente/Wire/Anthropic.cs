@@ -156,7 +156,45 @@ public sealed class AnthropicTool
     /// JSON Schema for the tool's input. Its shape decides the tool-use tier —
     /// see <see cref="Confluente.Capabilities.IsComplexSchema"/>.
     /// </summary>
+    /// <remarks>
+    /// A tool sent with no <c>input_schema</c> deserializes to
+    /// <c>default(JsonElement)</c> (<see cref="JsonValueKind.Undefined"/>),
+    /// which cannot be written to the wire — <see cref="JsonElement.WriteTo"/>
+    /// throws. On write the <see cref="UndefinedInputSchemaConverter"/>
+    /// substitutes the no-argument object schema (upstream Anthropic requires
+    /// an <c>input_schema</c>), mirroring what
+    /// <c>Translator.SanitizeSchema</c> does on the OpenAI leg.
+    /// </remarks>
+    [JsonConverter(typeof(UndefinedInputSchemaConverter))]
     public JsonElement InputSchema { get; set; } = default;
+}
+
+/// <summary>
+/// Writes a tool's <see cref="JsonElement"/> schema, substituting
+/// <c>{"type":"object","properties":{}}</c> when the property is at its
+/// default (<see cref="JsonValueKind.Undefined"/>) because the client sent
+/// no <c>input_schema</c>. Reads pass through unchanged.
+/// </summary>
+public sealed class UndefinedInputSchemaConverter : JsonConverter<JsonElement>
+{
+    public override JsonElement Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+        JsonElement.ParseValue(ref reader);
+
+    public override void Write(Utf8JsonWriter writer, JsonElement value, JsonSerializerOptions options)
+    {
+        if (value.ValueKind == JsonValueKind.Undefined)
+        {
+            writer.WriteStartObject();
+            writer.WriteString("type", "object");
+            writer.WriteStartObject("properties");
+            writer.WriteEndObject();
+            writer.WriteEndObject();
+        }
+        else
+        {
+            value.WriteTo(writer);
+        }
+    }
 }
 
 // ---- response event payloads (serialized to Claude Code) ----

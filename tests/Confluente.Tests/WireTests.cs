@@ -190,4 +190,40 @@ public class WireTests
         // the default JsonElement cannot be written — serialization must not throw
         Assert.Contains("no_schema", JsonSerializer.Serialize(chat));
     }
+
+    [Fact]
+    public void AnthropicRequest_ToolWithoutInputSchema_RoundTripsThroughSnake()
+    {
+        // the native anthropic leg clones the request with a
+        // serialize/deserialize round trip; a tool with no input_schema used
+        // to make the clone's Serialize throw InvalidOperationException
+        var req = new AnthropicRequest
+        {
+            Model = "auto",
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } },
+            Tools = new() { new AnthropicTool { Name = "no_schema", Description = "d" } }
+        };
+        var clone = JsonSerializer.Deserialize<AnthropicRequest>(
+            JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
+        var tool = Assert.Single(clone.Tools!);
+        Assert.Equal("no_schema", tool.Name);
+        Assert.Equal("object", tool.InputSchema.GetProperty("type").GetString());
+        var body = JsonSerializer.Serialize(clone, Json.Snake);
+        Assert.Contains("\"input_schema\":{\"type\":\"object\",\"properties\":{}}", body);
+    }
+
+    [Fact]
+    public void AnthropicRequest_ToolWithSchema_RoundTripsVerbatim()
+    {
+        var schema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { path = new { type = "string" } } });
+        var req = new AnthropicRequest
+        {
+            Model = "auto",
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } },
+            Tools = new() { new AnthropicTool { Name = "with_schema", InputSchema = schema } }
+        };
+        var clone = JsonSerializer.Deserialize<AnthropicRequest>(
+            JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
+        Assert.True(JsonElement.DeepEquals(schema.Clone(), clone.Tools![0].InputSchema));
+    }
 }
