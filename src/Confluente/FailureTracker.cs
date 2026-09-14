@@ -73,6 +73,26 @@ public sealed class FailureTracker
             _consecutive.Remove(provider);
     }
 
+    /// <summary>
+    /// Benches the provider immediately for <paramref name="seconds"/>,
+    /// bypassing the consecutive-strike limit. Used for credit/token-quota
+    /// exhaustion: a single 402 proves the account is empty, so waiting for
+    /// <c>limit</c> strikes would only waste failover attempts. Unlike a
+    /// strike-built quarantine, a success cannot lift it — only the expiry
+    /// can (key rotation re-arms the provider automatically when it elapses).
+    /// Deliberately ignores <c>_limit == 0</c>: exhaustion is governed by
+    /// <see cref="GatewaySettings.CreditExhaustionSeconds"/>, not the strike
+    /// settings.
+    /// </summary>
+    public void QuarantineProvider(string provider, DateTime now, int seconds)
+    {
+        lock (_consecutive)
+        {
+            _consecutive.Remove(provider);
+            _quarantineUntil[provider] = now.AddSeconds(Math.Max(1, seconds));
+        }
+    }
+
     /// <summary>True while <paramref name="provider"/> is benched.</summary>
     public bool IsQuarantined(string provider, DateTime now) =>
         _quarantineUntil.TryGetValue(provider, out var until) && now < until;

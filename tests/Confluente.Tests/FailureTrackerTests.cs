@@ -74,4 +74,34 @@ public class FailureTrackerTests
         Assert.True(t.IsQuarantined("zai", T0.AddSeconds(3)));
         Assert.False(t.IsQuarantined("deepseek", T0.AddSeconds(3)));
     }
+
+    [Fact]
+    public void QuarantineProviderBenchesImmediately_EvenWithLimitZero()
+    {
+        var t = new FailureTracker(0, 60);
+        t.QuarantineProvider("deepseek", T0, 1800);
+        Assert.True(t.IsQuarantined("deepseek", T0.AddSeconds(1)));
+        Assert.Contains("deepseek", t.QuarantinedProviders(T0.AddSeconds(1)));
+        Assert.False(t.IsQuarantined("deepseek", T0.AddSeconds(1801)));
+    }
+
+    [Fact]
+    public void SuccessDoesNotLiftExhaustionQuarantine()
+    {
+        var t = new FailureTracker(3, 60);
+        t.QuarantineProvider("zai", T0, 1800);
+        t.RecordSuccess("zai");
+        Assert.True(t.IsQuarantined("zai", T0.AddSeconds(60)));
+    }
+
+    [Fact]
+    public void QuarantineProviderClearsPendingStrikes()
+    {
+        var t = new FailureTracker(2, 60);
+        t.RecordFailure("kimi", T0);
+        t.QuarantineProvider("kimi", T0, 5);
+        // expiry resets fully — no leftover strike would re-bench instantly
+        t.RecordFailure("kimi", T0.AddSeconds(6));
+        Assert.False(t.IsQuarantined("kimi", T0.AddSeconds(7)));
+    }
 }

@@ -95,6 +95,22 @@ public sealed class GatewaySettings
     /// <c>Retry-After</c>.
     /// </summary>
     public int ProviderQuarantineSeconds { get; set; } = 60;
+
+    /// <summary>
+    /// Maximum re-routes per request when a provider fails (credit exhaustion
+    /// included): the request keeps falling over to the next-cheapest capable
+    /// provider until none qualify. Total attempts = this + 1. <c>0</c>
+    /// disables failover — the first upstream error surfaces to the client.
+    /// </summary>
+    public int MaxFailovers { get; set; } = 4;
+
+    /// <summary>
+    /// How long a provider is benched after its account proves out of credits
+    /// or token quota (402, or a 429 whose body carries money wording).
+    /// Credits do not refill in seconds, so this is deliberately much longer
+    /// than <see cref="ProviderQuarantineSeconds"/>.
+    /// </summary>
+    public int CreditExhaustionSeconds { get; set; } = 1800;
 }
 
 /// <summary>

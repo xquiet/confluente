@@ -24,3 +24,12 @@ subscription_quota_limit: 50
 provider_failure_limit: 3
 # Cooldown seconds, used when the upstream sent no Retry-After.
 provider_quarantine_seconds: 60
+# Max re-routes per request when a provider fails (credit exhaustion
+# included): keep falling over to the next-cheapest capable provider until
+# none qualify. Total attempts = this + 1. 0 = never fail over.
+max_failovers: 4
+# How long a provider is benched after its account proves out of credits or
+# token quota (402 Payment Required, or a 429 whose body carries money
+# wording like "Insufficient Balance"). Longer than the 429 cooldown —
+# credits do not refill in seconds.
+credit_exhaustion_seconds: 1800

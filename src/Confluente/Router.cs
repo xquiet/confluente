@@ -20,7 +20,8 @@ public sealed class RouteResult
 
     /// <summary>
     /// Why this model was chosen: <c>forced</c> (explicit model in the request
-    /// body, or a global pin) or <c>cheapest</c> (the two-driver ranking).
+    /// body, or a global pin), <c>cheapest</c> (the two-driver ranking), or
+    /// <c>forced-failover</c> (a forced route whose provider failed over).
     /// Recorded in the ledger.
     /// </summary>
     public string Reason { get; init; } = "";
@@ -160,11 +161,18 @@ public static class Router
     /// When true (default), classifier requests never take the subscription
     /// path, so frequent tiny calls do not burn quota.
     /// </param>
+    /// <param name="forcedFallsBack">
+    /// When true (failover re-routes only), a forced route whose model or
+    /// provider is excluded falls through to the ranked candidates instead of
+    /// returning it — reason <c>forced-failover</c>. When false (first
+    /// attempt), forced routes bypass all exclusions by design (spec §4.3).
+    /// </param>
     /// <returns>The chosen route, or null when nothing qualifies.</returns>
     public static RouteResult? Route(AnthropicRequest req, AppConfig cfg, PriceStore prices, string? pin,
         int estPromptTokens, out string diag, DateTime? utcNow = null, bool classifier = false,
         HashSet<string>? exclude = null, HashSet<string>? excludeProviders = null,
-        bool subscriptionZeroCost = false, bool classifierSkipSubscription = true)
+        bool subscriptionZeroCost = false, bool classifierSkipSubscription = true,
+        bool forcedFallsBack = false)
     {
         diag = "";
         var now = utcNow ?? DateTime.UtcNow;
@@ -174,19 +182,40 @@ public static class Router
         bool SubBilled(ModelDef m) =>
             m.Subscription && subscriptionZeroCost && !(classifier && classifierSkipSubscription);
 
-        // forced: concrete registered model in the request body (/model in Claude Code)
+        // Excluded by the failover state: 429-quarantined model, or benched /
+        // just-failed provider.
+        bool Excluded(ModelDef m) =>
+            (exclude != null && exclude.Contains(m.Id)) ||
+            (excludeProviders != null && excludeProviders.Contains(m.Provider));
+
+        // forced: concrete registered model in the request body (/model in
+        // Claude Code). On a failover re-route (forcedFallsBack) an exhausted
+        // forced route falls through to the two-driver ranking instead — the
+        // job must still get done; the ledger records reason forced-failover.
+        var forcedSkipped = false;
         var concrete = cfg.Models.FirstOrDefault(m => m.Id == req.Model);
         if (concrete != null && cfg.Providers.TryGetValue(concrete.Provider, out var cp))
-            return Make(req, concrete, cp, prices, estPromptTokens, "forced", now, classifier, SubBilled(concrete));
+        {
+            if (!(forcedFallsBack && Excluded(concrete)))
+                return Make(req, concrete, cp, prices, estPromptTokens, "forced", now, classifier, SubBilled(concrete));
+            forcedSkipped = true;
+        }
 
         // forced: global pin (force CLI / default_model)
         if (!string.IsNullOrEmpty(pin) && pin != "auto")
         {
             var pinned = cfg.Models.FirstOrDefault(m => m.Id == pin);
             if (pinned != null && cfg.Providers.TryGetValue(pinned.Provider, out var pp))
-                return Make(req, pinned, pp, prices, estPromptTokens, "forced", now, classifier, SubBilled(pinned));
-            diag = $"pin '{pin}' matches no configured model";
-            return null;
+            {
+                if (!(forcedFallsBack && Excluded(pinned)))
+                    return Make(req, pinned, pp, prices, estPromptTokens, "forced", now, classifier, SubBilled(pinned));
+                forcedSkipped = true;
+            }
+            else
+            {
+                diag = $"pin '{pin}' matches no configured model";
+                return null;
+            }
         }
 
         var required = Capabilities.Derive(req);
@@ -239,7 +268,7 @@ public static class Router
         {
             Model = best.Model,
             Provider = cfg.Providers[best.Model.Provider],
-            Reason = "cheapest",
+            Reason = forcedSkipped ? "forced-failover" : "cheapest",
             Cost = best.Real,
             EstPromptTokens = estPromptTokens,
             PriceTier = best.Tier,

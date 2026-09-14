@@ -304,7 +304,15 @@ before `message_stop`; propagate client disconnects as upstream aborts.
   (revoked), 429 (respect `Retry-After`), 529.
 - **Rotation** — round-robin within pool; retry once on quarantine.
 - **Fallback chain** — on backend error, re-run the two-driver filter with the
-  failed candidate excluded; required-tag invariant holds.
+  failed candidate excluded; required-tag invariant holds. Up to
+  `max_failovers` re-routes per request (until no candidate qualifies).
+  Credit/token-quota exhaustion — a `402`, or a 429 whose body carries money
+  wording ("Insufficient Balance", arrears, 余额) — benches the provider
+  immediately for `credit_exhaustion_seconds` (no strike counting: one 402
+  proves the account is empty). From the second attempt on, a forced route
+  (request-body model or pin) falls back to the ranking when its provider is
+  benched — ledger reason `forced-failover`; the first attempt still honors
+  the pin.
 - **Health** — lazy probe (count_tokens or models call) per provider with
   exponential backoff; per-provider concurrency semaphore so a slow/ratelimited
   provider (e.g. deepseek under load) doesn't queue the session.
