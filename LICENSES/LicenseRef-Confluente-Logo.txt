@@ -1,0 +1,38 @@
+Confluente Logo License
+=======================
+
+Copyright (C) 2026 Matteo Pasotti <me@matteopasotti.it>
+All rights reserved.
+
+The Confluente logo and the name "Confluente" are brand marks of the project
+author.  They are NOT covered by the AGPL-3.0-or-later license that applies to
+the rest of this repository: a license to the code is not a license to the
+mark.
+
+You MAY:
+
+  - redistribute the logo verbatim as part of an unmodified copy of Confluente;
+  - use the logo to refer to Confluente itself — in documentation, articles,
+    reviews, talks, package listings, or links back to the project.
+
+You MAY NOT, without prior written permission:
+
+  - use the logo, or any mark confusingly similar to it, as the identity of a
+    modified version, a fork, a derived product, or a service built on
+    Confluente;
+  - use the logo in a way that suggests endorsement, affiliation, or origin
+    that does not exist;
+  - modify, recolour, or incorporate the logo into another mark.
+
+If you fork Confluente and distribute it under a different name, remove the
+logo files and use your own mark.  This restriction applies only to the brand
+assets listed below; it places no additional restriction on the software, which
+remains AGPL-3.0-or-later.
+
+Covered files:
+
+  docs/assets/confluente_logo.png
+  docs/assets/confluente_logo_transparent.png
+  docs/assets/favicon.png
+
+Permission requests: me@matteopasotti.it

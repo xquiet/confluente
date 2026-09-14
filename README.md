@@ -1,3 +1,8 @@
+<p align="center">
+  <img src="docs/assets/confluente_logo_transparent.png"
+       alt="Confluente" width="380">
+</p>
+
 # Confluente
 
 Local gateway between **Claude Code** and a set of LLM APIs, switching on

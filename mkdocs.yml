@@ -19,6 +19,8 @@ copyright: >-
 theme:
   name: material
   language: en
+  logo: assets/confluente_logo_transparent.png
+  favicon: assets/favicon.png
   features:
     - navigation.instant
     - navigation.tracking
