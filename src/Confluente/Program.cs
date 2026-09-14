@@ -144,18 +144,27 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     var failovers = new List<string>();
     var failedProviders = new HashSet<string>();
 
-    // Two attempts: the first route, and — on an upstream error that is not
-    // a client-shape problem — a failover route excluding the failed
-    // provider (spec §4.5: re-run the two-driver filter, caps never dropped;
-    // next-cheapest or next-most-capable survives the re-filter).
-    for (var attempt = 0; attempt < 2; attempt++)
+    // Up to max_failovers + 1 attempts: the first route, then — on an
+    // upstream error that is not a client-shape problem — a failover route
+    // excluding the failed provider (spec §4.5: re-run the two-driver filter,
+    // caps never dropped; next-cheapest or next-most-capable survives the
+    // re-filter). Credit/token-quota exhaustion (402, money-word 429) benches
+    // the provider for credit_exhaustion_seconds immediately — a single 402
+    // proves the account is empty, strikes would only delay the re-route.
+    // From the second attempt on, a forced route (request-body model or pin)
+    // also falls back to the ranking when its provider is benched, so an
+    // exhausted pin still gets the job done (reason forced-failover).
+    var maxFailovers = Math.Max(0, cfg.Gateway.MaxFailovers);
+    for (var attempt = 0; attempt <= maxFailovers; attempt++)
     {
         var now = DateTime.UtcNow;
+        var canFailOver = attempt < maxFailovers;
         var excludedProviders = new HashSet<string>(failureTracker.QuarantinedProviders(now));
         excludedProviders.UnionWith(failedProviders);
         var routed = Router.Route(req, cfg, prices, effectivePin, est, out var diag, classifier: isClassifier,
             exclude: quotaTracker.QuarantinedIds(now), excludeProviders: excludedProviders,
-            subscriptionZeroCost: subZero, classifierSkipSubscription: !cfg.Gateway.ClassifierSubscription);
+            subscriptionZeroCost: subZero, classifierSkipSubscription: !cfg.Gateway.ClassifierSubscription,
+            forcedFallsBack: attempt > 0);
         if (routed == null)
         {
             ctx.Response.StatusCode = 529;
@@ -231,7 +240,18 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             failureTracker.RecordSuccess(modelDef.Provider);
             return;
         }
-        catch (UpstreamException ex) when (attempt == 0 && ex.Status == HttpStatusCode.TooManyRequests && provider.Wire == "anthropic")
+        catch (UpstreamException ex) when (canFailOver && QuotaExhaustion.IsCreditExhausted(ex.Status, ex.Body) && !ctx.Response.HasStarted)
+        {
+            // Credit/token quota gone: bench the provider immediately for the
+            // long cooldown — no strikes, the 402 is proof enough — and
+            // re-route. Sits before the 429 clause: a money-word 429 is
+            // exhaustion, not transient throttling.
+            failureTracker.QuarantineProvider(modelDef.Provider, DateTime.UtcNow, cfg.Gateway.CreditExhaustionSeconds);
+            failovers.Add(modelId);
+            failedProviders.Add(modelDef.Provider);
+            Console.WriteLine($"[confluente] {modelDef.Provider}: out of credits/quota — benched {cfg.Gateway.CreditExhaustionSeconds}s, failing over");
+        }
+        catch (UpstreamException ex) when (canFailOver && ex.Status == HttpStatusCode.TooManyRequests && provider.Wire == "anthropic")
         {
             // Per-model quarantine (not per-provider: Opus throttles while
             // Haiku keeps working), honoring Retry-After. The provider also
@@ -241,16 +261,16 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
         }
-        catch (UpstreamException ex) when (attempt == 0 && ex.Status != HttpStatusCode.BadRequest && !ctx.Response.HasStarted)
+        catch (UpstreamException ex) when (canFailOver && ex.Status != HttpStatusCode.BadRequest && !ctx.Response.HasStarted)
         {
-            // Provider-level failure: strike it and re-route around it once.
+            // Provider-level failure: strike it and re-route around it.
             // A 400 stays terminal — that is a request-shape problem, and
             // replaying it against every provider would only re-bill it.
             failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
         }
-        catch (UpstreamException ex) when (attempt == 0 && ex.Status != HttpStatusCode.BadRequest)
+        catch (UpstreamException ex) when (ctx.Response.HasStarted && ex.Status != HttpStatusCode.BadRequest)
         {
             // The response is already streaming — too late to re-route
             // without corrupting the event sequence. Still strike the
@@ -281,7 +301,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             }
             return;
         }
-        catch (HttpRequestException ex) when (attempt == 0 && !ctx.Response.HasStarted)
+        catch (HttpRequestException ex) when (canFailOver && !ctx.Response.HasStarted)
         {
             // Connection-level failure — upstream never answered: DNS,
             // connect refused, reset while sending. Same treatment as a
@@ -311,7 +331,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             }
             return;
         }
-        catch (IOException ex) when (attempt == 0 && !ctx.Response.HasStarted)
+        catch (IOException ex) when (canFailOver && !ctx.Response.HasStarted)
         {
             // Transport broke mid-send (connection reset by peer while
             // uploading the body) — no answer from upstream either.
@@ -710,7 +730,9 @@ static object ErrorEnvelope(string type, string message) => new { type = "error"
 
 static (int Status, string Type) MapUpstream(HttpStatusCode status) => status switch
 {
-    HttpStatusCode.TooManyRequests => (429, "rate_limit_error"),
+    // 402 out of credits: the client treats 429 as retryable, and by the
+    // retry the gateway will have routed to a funded provider.
+    HttpStatusCode.PaymentRequired or HttpStatusCode.TooManyRequests => (429, "rate_limit_error"),
     HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => (529, "overloaded_error"),
     _ => (529, "overloaded_error")
 };

@@ -302,4 +302,52 @@ public class RouterTests
         Assert.NotNull(r);
         Assert.Equal("deepseek-chat", r!.Model.Id);
     }
+
+    [Fact]
+    public void ForcedFallsBack_ConcreteModel_ExcludedProvider_RoutesNextCheapest()
+    {
+        var cfg = Config();
+        // failover re-route: the pinned model's provider is out of credits —
+        // the ranked path takes over and the ledger records forced-failover
+        var r = Router.Route(Req(model: "deepseek-chat"), cfg, Prices(cfg), null, 1000, out _,
+            excludeProviders: new HashSet<string> { "deepseek" }, forcedFallsBack: true);
+        Assert.NotNull(r);
+        Assert.Equal("glm-5.2", r!.Model.Id);
+        Assert.Equal("forced-failover", r.Reason);
+    }
+
+    [Fact]
+    public void ForcedFallsBack_ExcludedPin_RoutesNextCheapest()
+    {
+        var cfg = Config();
+        var r = Router.Route(Req(), cfg, Prices(cfg), "kimi-k2.5", 1000, out _,
+            excludeProviders: new HashSet<string> { "kimi" }, forcedFallsBack: true);
+        Assert.NotNull(r);
+        Assert.Equal("deepseek-chat", r!.Model.Id);
+        Assert.Equal("forced-failover", r.Reason);
+    }
+
+    [Fact]
+    public void ForcedFallsBack_NotExcluded_StillForced()
+    {
+        var cfg = Config();
+        // exhaustion benched another provider — the forced route is untouched
+        var r = Router.Route(Req(model: "deepseek-chat"), cfg, Prices(cfg), null, 1000, out _,
+            excludeProviders: new HashSet<string> { "zai" }, forcedFallsBack: true);
+        Assert.NotNull(r);
+        Assert.Equal("deepseek-chat", r!.Model.Id);
+        Assert.Equal("forced", r.Reason);
+    }
+
+    [Fact]
+    public void ForcedFallsBack_ExcludedModelId_RoutesNextCheapest()
+    {
+        var cfg = Config();
+        // per-model 429 quarantine also breaks a forced pick on re-route
+        var r = Router.Route(Req(model: "deepseek-chat"), cfg, Prices(cfg), null, 1000, out _,
+            exclude: new HashSet<string> { "deepseek-chat" }, forcedFallsBack: true);
+        Assert.NotNull(r);
+        Assert.Equal("glm-5.2", r!.Model.Id);
+        Assert.Equal("forced-failover", r.Reason);
+    }
 }
