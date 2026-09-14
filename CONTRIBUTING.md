@@ -43,6 +43,57 @@ are load-bearing; do not compress them away.
 Public types and members carry XML `///` documentation. The build treats missing
 docs on public API as a warning, so `dotnet build` tells you what you forgot.
 
+## Adding a provider
+
+Most new providers are **config-only** — no code. The gateway already speaks
+two wires, and every request is dispatched on `provider.wire`:
+
+- `wire: anthropic` — the Anthropic Messages API, relayed near-verbatim.
+- `wire: openai` — OpenAI Chat Completions, translated from the Anthropic wire.
+
+Pick whichever the provider serves (many now expose an Anthropic-compatible
+endpoint, which is the lower-friction leg). Then register it.
+
+**1. `config/providers.yaml`** — one block:
+
+```yaml
+myprovider:
+  api_base: https://api.myprovider.example/anthropic   # anthropic: includes the /anthropic path
+  wire: anthropic
+  key_env: MYPROVIDER_API_KEY
+  # key_file: ~/.secrets/myprovider.key               # alternative to key_env
+```
+
+`api_base` convention: the anthropic leg appends `/v1/messages`, so the base
+carries the anthropic path; the openai leg appends `/v1/chat/completions`, so
+its base must **not** include `/v1`.
+
+**2. `config/models.yaml`** — one entry per model:
+
+```yaml
+- id: myprovider-flash
+  provider: myprovider
+  key_file: ~/.secrets/myprovider.key
+  context: 128000
+  caps: [tool-use:basic, thinking]        # see the capability tags below
+  prices:
+    cost_in: 0.30
+    cost_out: 0.90
+```
+
+`caps` tags gate eligibility in the router: `tool-use:basic`,
+`tool-use:reliable`, `thinking`, `vision`, `coding`, `speed:fast`. Derivation
+lives in `Router.cs` `Capabilities.Derive`; a model claims a tag only if it
+actually delivers it, or the router will send it requests it cannot serve.
+
+**3. Prices.** Seed prices in `models.yaml` are enough to start. For automatic
+refresh, either add a fetcher to `PriceUpdater.cs` and wire it into the
+`fetchers` array in `Program.cs` (`prices update`), or set `or_slug` on the
+model to reuse the OpenRouter cross-check.
+
+Nothing else. The router, key resolution, quota tracking, and ledger all key
+off the provider name and wire with no per-provider code.
+
 ## Security
 
 Never log key material. Provider keys and passthrough bearer tokens appear in
