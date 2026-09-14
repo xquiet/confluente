@@ -12,6 +12,19 @@ is machine-readable:
 // SPDX-License-Identifier: AGPL-3.0-or-later
 ```
 
+Binary assets carry the same information in a `.license` sidecar next to the
+file, per the REUSE convention.
+
+## The logo is not under the AGPL
+
+The Confluente logo in [`docs/assets/`](docs/assets/) and the name
+*Confluente* are brand marks, licensed separately under
+[`LICENSES/LicenseRef-Confluente-Logo.txt`](LICENSES/LicenseRef-Confluente-Logo.txt).
+You may redistribute the logo with unmodified copies and use it to refer to the
+project; you may not use it as the identity of a fork or a derived service. A
+fork under another name should drop the logo files and use its own. This
+restricts nothing about the software itself.
+
 ## What the AGPL means here
 
 Confluente is network-server software: it listens on a socket and answers API

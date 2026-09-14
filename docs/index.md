@@ -1,3 +1,8 @@
+<p align="center">
+  <img src="assets/confluente_logo_transparent.png"
+       alt="Confluente" width="380">
+</p>
+
 # Confluente
 
 Confluente is a local gateway that sits between **Claude Code** and a set of

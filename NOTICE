@@ -25,6 +25,15 @@ copyright is deliberately held by a single party so that a commercial license
 can be offered alongside the AGPL in the future; see LICENSING.md.
 
 --------------------------------------------------------------------------------
+BRAND MARKS
+
+The Confluente logo (docs/assets/) and the name "Confluente" are brand marks of
+the author and are NOT licensed under the AGPL.  A license to the code is not a
+license to the mark: a fork distributed under a different name must remove the
+logo files and use its own.  Terms:
+LICENSES/LicenseRef-Confluente-Logo.txt.
+
+--------------------------------------------------------------------------------
 THIRD-PARTY COMPONENTS
 
 YamlDotNet 16.1.3
