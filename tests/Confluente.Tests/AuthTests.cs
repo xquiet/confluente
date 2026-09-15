@@ -28,18 +28,26 @@ public class AuthTests
     }
 
     [Fact]
-    public void Check_SubscriptionMode_AcceptsOnlyOAuthBearer()
+    public void Check_StaticMode_IgnoresTokenHeader()
     {
-        Assert.True(Auth.Check("subscription", "gw-token", "sk-ant-oat01-abc"));
-        Assert.False(Auth.Check("subscription", "gw-token", "gw-token"));
-        Assert.False(Auth.Check("subscription", "gw-token", ""));
+        // static means the bearer itself is the token; a correct value in the
+        // side header does not substitute for it.
+        Assert.False(Auth.Check("static", "gw-token", "sk-ant-oat01-abc", "gw-token"));
     }
 
     [Fact]
-    public void Check_BothMode_AcceptsEither()
+    public void Check_SubscriptionMode_NeedsOAuthBearerAndTokenHeader()
     {
-        Assert.True(Auth.Check("both", "gw-token", "gw-token"));
-        Assert.True(Auth.Check("both", "gw-token", "sk-ant-oat01-abc"));
+        Assert.True(Auth.Check("subscription", "gw-token", "sk-ant-oat01-abc", "gw-token"));
+        Assert.False(Auth.Check("subscription", "gw-token", "gw-token", "gw-token"));  // not an OAuth bearer
+        Assert.False(Auth.Check("subscription", "gw-token", "", "gw-token"));
+    }
+
+    [Fact]
+    public void Check_BothMode_AcceptsEitherArrangement()
+    {
+        Assert.True(Auth.Check("both", "gw-token", "gw-token"));                        // static
+        Assert.True(Auth.Check("both", "gw-token", "sk-ant-oat01-abc", "gw-token"));    // subscription
         Assert.False(Auth.Check("both", "gw-token", ""));
         Assert.False(Auth.Check("both", "gw-token", "sk-ant-api01-abc"));
     }
@@ -48,7 +56,45 @@ public class AuthTests
     public void Check_UnknownMode_FallsBackToBoth()
     {
         Assert.True(Auth.Check("", "gw-token", "gw-token"));
-        Assert.True(Auth.Check("nonsense", "gw-token", "sk-ant-oat01-abc"));
+        Assert.True(Auth.Check("nonsense", "gw-token", "sk-ant-oat01-abc", "gw-token"));
+    }
+
+    // ---- S1: the OAuth prefix is public and must never authenticate alone ----
+
+    [Theory]
+    [InlineData("subscription")]
+    [InlineData("both")]
+    [InlineData("")]          // unknown mode falls back to both
+    public void Check_OAuthBearerAlone_IsRejected(string mode)
+    {
+        // The sk-ant-oat01- prefix is published documentation, not a secret:
+        // without the gateway token in the side header it proves nothing.
+        Assert.False(Auth.Check(mode, "gw-token", "sk-ant-oat01-abc"));
+        Assert.False(Auth.Check(mode, "gw-token", "sk-ant-oat01-abc", ""));
+        Assert.False(Auth.Check(mode, "gw-token", "sk-ant-oat01-abc", "wrong-token"));
+    }
+
+    [Theory]
+    [InlineData("static")]
+    [InlineData("subscription")]
+    [InlineData("both")]
+    public void Check_EmptyConfiguredToken_RejectsEverything(string mode)
+    {
+        // An empty token would otherwise authenticate a client sending nothing.
+        Assert.False(Auth.Check(mode, "", ""));
+        Assert.False(Auth.Check(mode, "", "anything"));
+        Assert.False(Auth.Check(mode, "", "sk-ant-oat01-abc", ""));
+    }
+
+    [Fact]
+    public void FixedTimeEquals_MatchesOrdinalEquality()
+    {
+        Assert.True(Auth.FixedTimeEquals("gw-token", "gw-token"));
+        Assert.False(Auth.FixedTimeEquals("gw-token", "gw-tokeN"));
+        Assert.False(Auth.FixedTimeEquals("gw-token", "gw-token-longer"));
+        Assert.False(Auth.FixedTimeEquals("", "gw-token"));
+        Assert.True(Auth.FixedTimeEquals("", ""));
+        Assert.True(Auth.FixedTimeEquals("ünïcodé", "ünïcodé"));
     }
 
     [Fact]

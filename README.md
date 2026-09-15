@@ -31,14 +31,16 @@ gateway only emulates the Anthropic Messages API and routes.
 ## Quick start
 
 ```sh
-# terminal 1 — start the gateway (localhost only, default config/)
+# terminal 1 — mint a gateway token, then start (localhost only, default config/)
+mkdir -p ~/.secrets && openssl rand -hex 24 > ~/.secrets/confluente.key
+chmod 600 ~/.secrets/confluente.key     # path comes from token_file: in gateway.yaml
 ./run.sh
 ```
 
 ```sh
 # terminal 2 — point Claude Code at it
 export ANTHROPIC_BASE_URL=http://127.0.0.1:8787   # no trailing slash
-export ANTHROPIC_AUTH_TOKEN=local-only-token      # AUTH_TOKEN, not API_KEY
+export ANTHROPIC_AUTH_TOKEN=$(cat ~/.secrets/confluente.key)   # AUTH_TOKEN, not API_KEY
 export ANTHROPIC_MODEL=auto
 export ANTHROPIC_SMALL_FAST_MODEL=auto            # background tasks stay cheap
 claude
@@ -47,7 +49,28 @@ claude
 If Claude Code doesn't see `auto` in the model list, add
 `export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`.
 
-The auth token must match `token:` in `config/gateway.yaml`.
+The gateway refuses to start until a real token is in place — empty or the
+shipped `local-only-token` placeholder are both rejected. The loopback bind
+keeps other machines out, but every process on this one can reach the gateway,
+so the token is the whole authentication boundary.
+
+Like provider keys, the token belongs in a file rather than in
+`config/gateway.yaml`, which is tracked in git and installs as
+`/etc/confluente/gateway.yaml`. `token_file:` (default
+`~/.secrets/confluente.key`) wins over an inline `token:`.
+
+**Subscription sessions** send their `claude setup-token` OAuth bearer in
+`Authorization` (the gateway forwards it to the Anthropic passthrough leg), so
+the gateway token travels in a second header instead:
+
+```sh
+export ANTHROPIC_CUSTOM_HEADERS="X-Confluente-Token: <token from gateway.yaml>"
+unset ANTHROPIC_AUTH_TOKEN                        # would displace the OAuth bearer
+```
+
+The `sk-ant-oat01-` prefix identifies a bearer as OAuth; it is published
+documentation and never authenticates one. The wrappers below set both
+arrangements correctly.
 
 Ready-made wrappers do all of the above for you — see
 [Claude Code wrappers](#claude-code-wrappers). The RPM ships a standalone

@@ -18,10 +18,32 @@ public sealed class GatewaySettings
     public string Bind { get; set; } = "http://127.0.0.1:8787";
 
     /// <summary>
-    /// Shared secret the client must present in <c>static</c> (and
-    /// <c>both</c>) auth mode. Must match <c>ANTHROPIC_AUTH_TOKEN</c>.
+    /// The placeholder shipped in <c>config/gateway.yaml</c>. Publicly known,
+    /// so the gateway refuses to start while it is still in force.
     /// </summary>
-    public string Token { get; set; } = "local-only-token";
+    public const string DefaultToken = "local-only-token";
+
+    /// <summary>
+    /// Shared secret the client must present in every auth mode: as the
+    /// <c>Authorization</c> bearer (<c>ANTHROPIC_AUTH_TOKEN</c>), or in
+    /// <see cref="Auth.TokenHeader"/> when that header is carrying a
+    /// passthrough OAuth bearer instead.
+    /// </summary>
+    /// <remarks>
+    /// Prefer <see cref="TokenFile"/>: <c>gateway.yaml</c> is a tracked,
+    /// packaged file (it installs as <c>/etc/confluente/gateway.yaml</c>), so a
+    /// secret written here lands in version control and in the RPM. Same
+    /// reasoning as provider keys, which never live in config either.
+    /// </remarks>
+    public string Token { get; set; } = DefaultToken;
+
+    /// <summary>
+    /// Path to a file holding the bare gateway token, conventionally
+    /// <c>~/.secrets/confluente.key</c>. Takes precedence over
+    /// <see cref="Token"/>. <c>~</c> expands to <c>$HOME</c>; a relative path
+    /// resolves against the config directory.
+    /// </summary>
+    public string TokenFile { get; set; } = "";
 
     /// <summary>
     /// Global routing pin. <c>auto</c> (default) runs the two-driver router;
@@ -48,14 +70,15 @@ public sealed class GatewaySettings
     public int PriceTtlDays { get; set; } = 7;
 
     /// <summary>
-    /// Which client credentials are accepted:
+    /// Which client credentials are accepted. Every mode requires
+    /// <see cref="Token"/>; they differ in which header carries it:
     /// <list type="bullet">
-    /// <item><description><c>static</c> — bearer must equal
-    /// <see cref="Token"/> (the original behavior).</description></item>
-    /// <item><description><c>subscription</c> — any OAuth bearer
-    /// (<c>sk-ant-oat01-…</c>) is accepted and forwarded to passthrough
-    /// providers.</description></item>
-    /// <item><description><c>both</c> — accept either (default).</description></item>
+    /// <item><description><c>static</c> — the <c>Authorization</c> bearer must
+    /// equal <see cref="Token"/>.</description></item>
+    /// <item><description><c>subscription</c> — the bearer is an OAuth token
+    /// (<c>sk-ant-oat01-…</c>) destined for a passthrough provider, and
+    /// <see cref="Auth.TokenHeader"/> carries <see cref="Token"/>.</description></item>
+    /// <item><description><c>both</c> — accept either arrangement (default).</description></item>
     /// </list>
     /// </summary>
     public string AuthMode { get; set; } = "both";
@@ -402,6 +425,19 @@ public static class ConfigLoader
         cfg.Gateway = Read<GatewaySettings>(d, Path.Combine(dir, "gateway.yaml"));
         cfg.Providers = Read<Dictionary<string, ProviderDef>>(d, Path.Combine(dir, "providers.yaml"));
         cfg.Models = Read<List<ModelDef>>(d, Path.Combine(dir, "models.yaml"));
+        // token_file wins over an inline token: the secret belongs outside a
+        // tracked, packaged config file. An unreadable or empty file leaves
+        // the token as-is, so the startup guard reports it rather than the
+        // gateway running on a silently empty secret.
+        if (!string.IsNullOrEmpty(cfg.Gateway.TokenFile))
+        {
+            var path = Keys.ResolvePath(cfg.Gateway.TokenFile, dir);
+            string content;
+            try { content = File.ReadAllText(path).Trim(); }
+            catch (Exception) { throw new FileNotFoundException($"token_file not readable: {path}"); }
+            if (content.Length == 0) throw new InvalidDataException($"token_file is empty: {path}");
+            cfg.Gateway.Token = content;
+        }
         return cfg;
     }
 

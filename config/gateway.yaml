@@ -1,12 +1,30 @@
 bind: http://127.0.0.1:8787
+# Shared secret every client must present. The gateway refuses to start while
+# it is empty or still the "local-only-token" placeholder below: the bind keeps
+# remote machines out, but every local process can reach it, so the token is
+# the whole authentication boundary.
+#
+# This file is tracked in git and installed as /etc/confluente/gateway.yaml, so
+# the secret does NOT belong here — same rule as provider keys. Point
+# token_file at a file holding the bare token instead (it wins over `token:`):
+#
+#   mkdir -p ~/.secrets && openssl rand -hex 24 > ~/.secrets/confluente.key
+#   chmod 600 ~/.secrets/confluente.key
+#
+token_file: ~/.secrets/confluente.key
 token: local-only-token
 default_model: auto
 ledger_dir: ledger
 dry_run: false
 price_ttl_days: 7
-# Auth modes: static | subscription | both. A subscription client (claude
-# setup-token) sends its OAuth bearer instead of the static token; `both`
-# accepts either.
+# Auth modes: static | subscription | both. EVERY mode requires the token
+# above; they differ in which header carries it. static: the Authorization
+# bearer IS the token (ANTHROPIC_AUTH_TOKEN). subscription: Authorization
+# carries the client's OAuth bearer (claude setup-token) for the anthropic
+# passthrough leg, and the token travels in X-Confluente-Token
+# (ANTHROPIC_CUSTOM_HEADERS). both: accept either arrangement.
+# The sk-ant-oat01- prefix is public documentation — it identifies a bearer
+# as OAuth, it never authenticates one.
 auth_mode: both
 # Zero-cost ranking for subscription-billed models: auto | on | off.
 subscription_mode: auto

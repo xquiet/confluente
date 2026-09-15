@@ -38,7 +38,27 @@ if (args.Length > 0 && (args[0] == "--version" || args[0] == "-V" || args[0] == 
 // ---- server ----
 
 var configDir = ResolveDir(args.Length > 0 ? args[0] : "config");
-var cfg = ConfigLoader.Load(configDir);
+AppConfig cfg;
+try { cfg = ConfigLoader.Load(configDir); }
+catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException)
+{
+    // A misconfigured path is the usual cause — say which file, not a stack.
+    Console.Error.WriteLine($"[confluente] configuration error: {ex.Message}");
+    Environment.ExitCode = 1;
+    return;
+}
+// The token is the whole authentication boundary: every local process can
+// reach the loopback bind, so a shipped-default or empty token means no
+// boundary at all. Refuse to start rather than run wide open.
+if (cfg.Gateway.Token.Length == 0 || cfg.Gateway.Token == GatewaySettings.DefaultToken)
+{
+    Console.Error.WriteLine(
+        $"[confluente] refusing to start: 'token:' in {Path.Combine(configDir, "gateway.yaml")} is " +
+        $"{(cfg.Gateway.Token.Length == 0 ? "empty" : "still the shipped default")}.\n" +
+        $"             Set a secret value, e.g.: token: {Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant()}");
+    Environment.ExitCode = 1;
+    return;
+}
 Console.WriteLine($"[confluente] {AppVersion()} listening on {cfg.Gateway.Bind} (config {configDir})");
 var prices = PriceStore.Load(configDir, cfg.Models, cfg.Gateway.PriceTtlDays);
 foreach (var stale in prices.StaleModels(DateTime.UtcNow))
@@ -49,6 +69,26 @@ var pinFile = Path.Combine(configDir, ".force");
 var builder = WebApplication.CreateSlimBuilder(args);
 builder.WebHost.UseUrls(cfg.Gateway.Bind);
 var app = builder.Build();
+
+// DNS-rebinding guard: a loopback bind is not an origin boundary. An
+// attacker-controlled domain whose DNS flips to 127.0.0.1 after the page
+// loads becomes same-origin with the gateway, and the browser then issues
+// credentialed requests CORS no longer restricts. Kestrel accepts any Host
+// header, so the check belongs here — only names that genuinely resolve to
+// this machine are allowed through.
+var allowedHosts = HostGuard.AllowedHosts(cfg.Gateway.Bind);
+app.Use(async (ctx, next) =>
+{
+    if (!HostGuard.IsAllowed(ctx.Request.Host.Host, allowedHosts))
+    {
+        // 421 Misdirected Request: this server does not answer for that name.
+        ctx.Response.StatusCode = (int)HttpStatusCode.MisdirectedRequest;
+        await ctx.Response.WriteAsJsonAsync(
+            ErrorEnvelope("invalid_request_error", "unrecognized Host header"), ctx.RequestAborted);
+        return;
+    }
+    await next();
+});
 
 // ledger_dir is a setting inside gateway.yaml: relative values resolve
 // against the config dir (not dotnet run's CWD), so `ledger` means
@@ -95,14 +135,14 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
 {
     var ct = ctx.RequestAborted;
     var clientBearer = ReadAuth(ctx);
-    if (!Auth.Check(cfg.Gateway.AuthMode, cfg.Gateway.Token, clientBearer))
+    if (!Auth.Check(cfg.Gateway.AuthMode, cfg.Gateway.Token, clientBearer, ReadTokenHeader(ctx)))
     {
         ctx.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
         var reason = cfg.Gateway.AuthMode switch
         {
             "static" => "invalid gateway token",
-            "subscription" => "missing or invalid subscription bearer",
-            _ => "invalid gateway token or subscription bearer"
+            "subscription" => $"subscription mode needs an OAuth bearer plus the gateway token in {Auth.TokenHeader}",
+            _ => $"invalid gateway token (bearer, or {Auth.TokenHeader} alongside an OAuth bearer)"
         };
         await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("authentication_error", reason), ct);
         return;
@@ -477,6 +517,12 @@ static string ReadAuth(HttpContext ctx)
     var key = ctx.Request.Headers["x-api-key"].ToString();
     return auth.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase) ? auth[7..] : key;
 }
+
+// The gateway token when the client's Authorization header is already carrying
+// an OAuth bearer bound for the passthrough provider. Claude Code sends it via
+// ANTHROPIC_CUSTOM_HEADERS. Never logged — same invariant as the bearer.
+static string ReadTokenHeader(HttpContext ctx) =>
+    ctx.Request.Headers[Auth.TokenHeader].ToString();
 
 // Upstream key selection: passthrough providers forward the client's OAuth
 // bearer (subscription billing); when the client sent none (static-token

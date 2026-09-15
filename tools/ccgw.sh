@@ -18,16 +18,33 @@
 _CCGW_ROOT="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/.." && pwd)"
 _CCGW_CFG="$_CCGW_ROOT/config/gateway.yaml"
 
+# The gateway token, resolved exactly as the gateway resolves it: token_file
+# (a file holding the bare token, `~` expanded) wins over an inline token:.
+# The secret lives outside this tracked config — see gateway.yaml.
+_ccgw_token() {
+    local file tok
+    file="$(sed -n 's/^token_file:[[:space:]]*//p' "$_CCGW_CFG" | head -n1 | tr -d '\r\n"')"
+    if [[ -n "$file" ]]; then
+        file="${file/#\~/$HOME}"
+        [[ -r "$file" ]] || { echo "token_file not readable: $file" >&2; return 1; }
+        tok="$(tr -d '\r\n' < "$file")"
+    else
+        tok="$(sed -n 's/^token:[[:space:]]*//p' "$_CCGW_CFG" | head -n1 | tr -d '\r\n"')"
+    fi
+    [[ -n "$tok" ]] || { echo "empty gateway token" >&2; return 1; }
+    printf '%s' "$tok"
+}
+
 _ccgw() {
     local model="$1"; shift
     local base token
 
     base="$(sed -n 's/^bind:[[:space:]]*//p' "$_CCGW_CFG" | head -n1 | tr -d '\r')"
     base="${base%/}"
-    token="$(sed -n 's/^token:[[:space:]]*//p' "$_CCGW_CFG" | head -n1 | tr -d '\r\n"')"
+    token="$(_ccgw_token)" || return 1
 
-    [[ -n "$base" && -n "$token" ]] || {
-        echo "Cannot read bind/token from: $_CCGW_CFG"
+    [[ -n "$base" ]] || {
+        echo "Cannot read bind from: $_CCGW_CFG"
         return 1
     }
     curl -fsS --max-time 1 "$base/healthz" >/dev/null 2>&1 || {
@@ -37,6 +54,9 @@ _ccgw() {
 
     export ANTHROPIC_BASE_URL="$base"
     export ANTHROPIC_AUTH_TOKEN="$token"
+    # static mode: the token is the bearer, so the side header is redundant —
+    # drop any left over from a subscription wrapper in the same shell.
+    unset ANTHROPIC_CUSTOM_HEADERS
 
     export ANTHROPIC_MODEL="$model"
     export ANTHROPIC_SMALL_FAST_MODEL="auto"
@@ -59,13 +79,17 @@ ccqwenmax()  { _ccgw qwen3.8-max "$@"; }   # Qwen flagship (expensive — extrem
 
 # Subscription wrapper: Claude Code
 # authenticates with its own ~/.claude/.credentials.json OAuth token
-# (run `claude setup-token` once). The gateway accepts that bearer in
-# auth_mode: both and forwards it to the anthropic passthrough leg — no
-# ANTHROPIC_AUTH_TOKEN here, and any inherited one is neutralized.
+# (run `claude setup-token` once), which the gateway forwards to the anthropic
+# passthrough leg. That bearer identifies the subscription but does NOT
+# authenticate to the gateway — its sk-ant-oat01- prefix is public — so the
+# gateway token travels alongside it in X-Confluente-Token. No
+# ANTHROPIC_AUTH_TOKEN here (it would displace the OAuth bearer), and any
+# inherited one is neutralized.
 ccclaude() {
-    local base
+    local base token
     base="$(sed -n 's/^bind:[[:space:]]*//p' "$_CCGW_CFG" | head -n1 | tr -d '\r')"
     base="${base%/}"
+    token="$(_ccgw_token)" || return 1
     [[ -n "$base" ]] || { echo "Cannot read bind from: $_CCGW_CFG"; return 1; }
     curl -fsS --max-time 1 "$base/healthz" >/dev/null 2>&1 || {
         echo "Gateway not running at $base — start: cd $_CCGW_ROOT && ./run.sh"
@@ -74,6 +98,7 @@ ccclaude() {
 
     export ANTHROPIC_BASE_URL="$base"
     unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
+    export ANTHROPIC_CUSTOM_HEADERS="X-Confluente-Token: $token"
 
     export ANTHROPIC_MODEL="auto"
     export ANTHROPIC_SMALL_FAST_MODEL="auto"
