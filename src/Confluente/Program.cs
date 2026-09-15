@@ -99,6 +99,9 @@ var ledgerDir = Path.IsPathRooted(cfg.Gateway.LedgerDir)
 var ledger = new Ledger(ledgerDir);
 var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimit);
 var failureTracker = new FailureTracker(cfg.Gateway.ProviderFailureLimit, cfg.Gateway.ProviderQuarantineSeconds);
+// Only subscription-eligible models can burn subscription quota, so the soft
+// filter only ever tests these. Fixed at startup with the rest of the registry.
+var subscriptionModelIds = cfg.Models.Where(m => m.Subscription).Select(m => m.Id).ToList();
 var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
 
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok", version = AppVersion() }));
@@ -201,8 +204,13 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         var canFailOver = attempt < maxFailovers;
         var excludedProviders = new HashSet<string>(failureTracker.QuarantinedProviders(now));
         excludedProviders.UnionWith(failedProviders);
+        // Excluded models: 429-quarantined (the hard backstop), plus any
+        // subscription model that has reached subscription_quota_limit in the
+        // trailing 5h (the soft depletion filter).
+        var excludedModels = quotaTracker.QuarantinedIds(now);
+        excludedModels.UnionWith(quotaTracker.ExhaustedIds(subscriptionModelIds, now));
         var routed = Router.Route(req, cfg, prices, effectivePin, est, out var diag, classifier: isClassifier,
-            exclude: quotaTracker.QuarantinedIds(now), excludeProviders: excludedProviders,
+            exclude: excludedModels, excludeProviders: excludedProviders,
             subscriptionZeroCost: subZero, classifierSkipSubscription: !cfg.Gateway.ClassifierSubscription,
             forcedFallsBack: attempt > 0);
         if (routed == null)
@@ -261,6 +269,11 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             failovers = failovers,
             latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
         });
+        // Count it like the real path does: the ledger line says
+        // billing: subscription, and the startup replay believes it, so
+        // skipping this would leave the live counter disagreeing with the
+        // file it is rebuilt from.
+        if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
         return;
     }
 

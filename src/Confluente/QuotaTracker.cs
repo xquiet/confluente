@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Collections.Concurrent;
 using System.Text.Json;
 
 namespace Confluente;
@@ -21,6 +22,13 @@ namespace Confluente;
 /// throttles while Haiku keeps working), so quarantine targets the model,
 /// never the provider.</description></item>
 /// </list>
+/// <para>
+/// Concurrency: requests arrive in parallel, so the bench is a
+/// <see cref="Quarantine"/> and the per-model timestamp lists live in a
+/// <see cref="ConcurrentDictionary{TKey,TValue}"/>. The lists themselves are
+/// mutable, so every read and write of one holds that list's own lock — fine
+/// here because the contention is per model, not global.
+/// </para>
 /// </remarks>
 public sealed class QuotaTracker
 {
@@ -28,8 +36,8 @@ public sealed class QuotaTracker
     public static readonly TimeSpan Window = TimeSpan.FromHours(5);
 
     private readonly int _limitPerWindow;
-    private readonly Dictionary<string, List<DateTime>> _requests = new();
-    private readonly Dictionary<string, DateTime> _quarantineUntil = new();
+    private readonly ConcurrentDictionary<string, List<DateTime>> _requests = new();
+    private readonly Quarantine _quarantine = new();
 
     /// <summary>
     /// Builds the tracker, replaying the ledger so a restart does not reset
@@ -40,16 +48,20 @@ public sealed class QuotaTracker
     /// Requests per model per window before the soft filter kicks in.
     /// <c>0</c> disables it.
     /// </param>
-    public QuotaTracker(string ledgerDir, int limitPerWindow = 0)
+    public QuotaTracker(string ledgerDir, int limitPerWindow = 0, DateTime? utcNow = null)
     {
         _limitPerWindow = limitPerWindow;
-        RebuildFromLedger(ledgerDir);
+        RebuildFromLedger(ledgerDir, utcNow ?? DateTime.UtcNow);
     }
 
     // Counts only subscription-billed requests — those are the ones burning
     // quota (billing == "subscription" in the ledger).
-    private void RebuildFromLedger(string ledgerDir)
+    private void RebuildFromLedger(string ledgerDir, DateTime now)
     {
+        // Only the trailing window can ever affect a count, so everything
+        // older is parsed and dropped. Keeping it would grow the replay (and
+        // the retained set) with the whole history of the ledger.
+        var cutoff = now - Window;
         try
         {
             foreach (var file in Directory.EnumerateFiles(ledgerDir, "*.jsonl"))
@@ -69,8 +81,8 @@ public sealed class QuotaTracker
                         if (!root.TryGetProperty("ts", out var ts)
                             || !DateTime.TryParse(ts.GetString(), null,
                                 System.Globalization.DateTimeStyles.RoundtripKind, out var when)) continue;
-                        _requests.TryAdd(model, new List<DateTime>());
-                        _requests[model].Add(when);
+                        if (when < cutoff) continue;
+                        Add(model, when);
                     }
                     catch (JsonException) { }
                 }
@@ -83,13 +95,15 @@ public sealed class QuotaTracker
     /// Counts one subscription-billed request against
     /// <paramref name="model"/>'s window.
     /// </summary>
-    public void Record(string model, DateTime now)
+    public void Record(string model, DateTime now) => Add(model, now);
+
+    // The list is mutable, so its own lock guards every touch of it. The
+    // dictionary lookup is lock-free; GetOrAdd may construct a spare list under
+    // contention, but only one is ever stored and that is the one locked.
+    private void Add(string model, DateTime when)
     {
-        lock (_requests)
-        {
-            _requests.TryAdd(model, new List<DateTime>());
-            _requests[model].Add(now);
-        }
+        var list = _requests.GetOrAdd(model, _ => new List<DateTime>());
+        lock (list) list.Add(when);
     }
 
     /// <summary>
@@ -99,10 +113,10 @@ public sealed class QuotaTracker
     /// </summary>
     public int CountInWindow(string model, DateTime now)
     {
-        lock (_requests)
+        if (!_requests.TryGetValue(model, out var list)) return 0;
+        var cutoff = now - Window;
+        lock (list)
         {
-            if (!_requests.TryGetValue(model, out var list)) return 0;
-            var cutoff = now - Window;
             list.RemoveAll(t => t < cutoff);
             return list.Count;
         }
@@ -123,22 +137,40 @@ public sealed class QuotaTracker
     /// Benches <paramref name="model"/> after an upstream 429, until
     /// <paramref name="retryAfterSeconds"/> have elapsed.
     /// </summary>
+    /// <remarks>
+    /// A <c>Retry-After</c> of zero (or negative) means the upstream is asking
+    /// for no wait at all, so the model is left eligible rather than benched
+    /// for a nominal instant.
+    /// </remarks>
     public void Quarantine(string model, DateTime now, int retryAfterSeconds) =>
-        _quarantineUntil[model] = now.AddSeconds(Math.Max(0, retryAfterSeconds));
+        _quarantine.Bench(model, now, Math.Max(0, retryAfterSeconds));
 
     /// <summary>True while <paramref name="model"/> is still benched.</summary>
     public bool IsQuarantined(string model, DateTime now) =>
-        _quarantineUntil.TryGetValue(model, out var until) && now < until;
+        _quarantine.IsBenched(model, now);
 
     /// <summary>
     /// The currently quarantined model ids — passed to
     /// <see cref="Router.Route"/> as the exclusion set on a failover attempt.
     /// </summary>
-    public HashSet<string> QuarantinedIds(DateTime now)
+    public HashSet<string> QuarantinedIds(DateTime now) => _quarantine.Benched(now);
+
+    /// <summary>
+    /// Model ids the soft filter currently excludes: subscription-eligible
+    /// models that have reached <see cref="GatewaySettings.SubscriptionQuotaLimit"/>
+    /// in the trailing window. Empty when no limit is configured.
+    /// </summary>
+    /// <param name="subscriptionModels">
+    /// The subscription-eligible model ids — only those can burn quota, so
+    /// only those are worth testing.
+    /// </param>
+    /// <param name="now">Current UTC time.</param>
+    public HashSet<string> ExhaustedIds(IEnumerable<string> subscriptionModels, DateTime now)
     {
         var ids = new HashSet<string>();
-        foreach (var (model, until) in _quarantineUntil)
-            if (now < until) ids.Add(model);
+        if (_limitPerWindow <= 0) return ids;
+        foreach (var id in subscriptionModels)
+            if (Exhausted(id, now)) ids.Add(id);
         return ids;
     }
 }
