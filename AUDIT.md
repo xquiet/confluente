@@ -1,0 +1,480 @@
+# Confluente — security & code audit
+
+Audit date: 2026-09-15 · Commit: `d7694ff` · Version: 0.4.0 · Scope: `src/Confluente/**` (4392 LOC), `config/**`
+
+Test baseline at time of audit: `dotnet test tests/Confluente.Tests` — **135 passed, 0 failed**. Every issue below is
+therefore invisible to the current suite.
+
+Risk levels are first-glance triage against the project's own threat model: a loopback-bound local gateway holding
+API keys for several paid providers plus, optionally, a Claude subscription OAuth bearer. "The bind is loopback"
+mitigates but does not eliminate — a local gateway is reachable by every process and every browser page on the machine.
+
+---
+
+## 1. Security issues
+
+| # | Issue | File | Risk |
+|---|---|---|---|
+| S1 | Subscription auth accepts any string with the right prefix | `Auth.cs:30,47` | **High** |
+| S2 | Gateway token compared non-constant-time | `Auth.cs:46` | Medium |
+| S3 | No `Host`-header validation → DNS rebinding | `Program.cs:49-51` | Medium |
+| S4 | Unauthenticated endpoints (`count_tokens`, `models`, `healthz`) | `Program.cs:64,66,85` | Medium |
+| S5 | Upstream error bodies relayed verbatim to the client | `Program.cs:283,293,299` | Medium |
+| S6 | Default shipped token is a publicly known string | `config/gateway.yaml:2` | Low-Medium |
+| S7 | Ledger and key files written/read with no permission check | `Ledger.cs:43`, `Config.cs:338` | Low-Medium |
+| S8 | Unsalted SHA-256 of the OAuth bearer persisted to disk | `Ledger.cs:53`, `Program.cs:511` | Low |
+| S9 | No request rate limiting or concurrency cap | `Program.cs:94` | Low |
+
+### S1 — Subscription auth is a shape check, not a verification · **High**
+
+```csharp
+// Auth.cs
+public static bool IsOAuthBearer(string sent) => sent.StartsWith("sk-ant-oat01-", StringComparison.Ordinal);
+
+public static bool Check(string mode, string gatewayToken, string sent) => mode switch {
+    "static"       => sent == gatewayToken,
+    "subscription" => IsOAuthBearer(sent),
+    _              => sent == gatewayToken || IsOAuthBearer(sent),   // default: "both"
+};
+```
+
+`auth_mode: both` is the shipped default. Any caller that sends `Authorization: Bearer sk-ant-oat01-x` is
+authenticated — the static token is completely bypassed. The authenticated caller then gets a free relay to every
+configured provider key (DeepSeek, Z.ai, Kimi, Qwen), billed to the operator.
+
+The class doc argues this is fine because "on the 127.0.0.1 bind the trust model is identical to the static token
+today". That is not true: the static token is a secret an attacker must learn; `sk-ant-oat01-` is published in this
+repository. Any local process, any container sharing the network namespace, and (combined with **S3**) any web page
+the user visits can spend the operator's money.
+
+**Fix.** Keep the prefix check as a *routing* signal only, never as an authentication decision. Require the static
+token in every mode:
+
+```csharp
+public static bool Check(string mode, string gatewayToken, string sent) => mode switch {
+    "static"       => FixedTimeEquals(sent, gatewayToken),
+    "subscription" => IsOAuthBearer(sent) && gatewayToken.Length == 0,  // explicit opt-out only
+    _              => FixedTimeEquals(sent, gatewayToken) || (IsOAuthBearer(sent) && AllowUnverifiedOAuth),
+};
+```
+
+Minimum viable change, if the passthrough ergonomics must be preserved: add `allow_unverified_oauth: false` to
+`gateway.yaml`, default it off, and fail startup when `auth_mode` is `both`/`subscription` while the token is still
+the shipped default. Longer term, validate the bearer once against Anthropic (`GET /v1/organizations/me` or an
+equivalent cheap call) and cache the result for a few minutes.
+
+### S2 — Timing-unsafe token comparison · Medium
+
+`sent == gatewayToken` short-circuits on the first differing byte. Over loopback the timing signal is small but not
+absent, and the gateway answers unlimited attempts (**S9**). Use `CryptographicOperations.FixedTimeEquals` over the
+UTF-8 bytes, comparing lengths separately.
+
+### S3 — DNS rebinding · Medium
+
+Kestrel binds `http://127.0.0.1:8787` and accepts any `Host`. An attacker-controlled domain whose DNS flips to
+127.0.0.1 after the page loads becomes same-origin with the gateway, and the browser will then issue credentialed
+cross-origin requests that CORS no longer restricts. Combined with **S1**, the page needs no secret at all.
+
+**Fix.** Reject requests whose `Host` is not `127.0.0.1:<port>` / `localhost:<port>`, as a middleware before routing:
+
+```csharp
+app.Use(async (ctx, next) => {
+    var host = ctx.Request.Host.Host;
+    if (host is not ("127.0.0.1" or "localhost" or "[::1]" or "::1")) { ctx.Response.StatusCode = 421; return; }
+    await next();
+});
+```
+
+### S4 — Unauthenticated endpoints · Medium
+
+`/healthz`, `/v1/models` and `/v1/messages/count_tokens` run no `Auth.Check`. `/v1/models` discloses the complete
+model registry and therefore which providers the operator has configured; `count_tokens` parses arbitrary
+attacker-supplied JSON and runs `EstimateInputTokens` over it, giving an unauthenticated caller a CPU/allocation
+amplifier (see **P4**). Apply the same auth gate to `count_tokens` and `models`; leave `healthz` open but strip the
+version string, or gate it too.
+
+### S5 — Upstream error bodies relayed to the client · Medium
+
+Four sites do `Truncate(ex.Body, 300)` into the client-facing error envelope. Provider error bodies are not under the
+gateway's control and routinely echo request fragments; some echo header prefixes. The gateway's stated invariant is
+that key material never reaches a log or a client — this path does not enforce it. Emit a fixed, provider-tagged
+message to the client (`upstream deepseek returned 400`), log the body locally, and scrub any `sk-` token-shaped
+substring before either.
+
+### S6 — Shipped default token · Low-Medium
+
+`token: local-only-token` ships in `config/gateway.yaml` and is reproduced in `README.md`. With **S1** it is largely
+moot, but once S1 is fixed this becomes the whole authentication boundary. Generate a token on first run if the
+value is still the default, write it back, and print it.
+
+### S7 — File permissions unchecked · Low-Medium
+
+`Directory.CreateDirectory(dir)` and `File.AppendAllText` use the process umask; on a permissive umask the ledger
+(which records model, provider, token counts, costs and the bearer fingerprint) is world-readable. `Keys.Get` reads
+a key file without checking that it is not group/world-readable. Create the ledger directory `0700`, and warn at
+startup when a configured `key_file` has mode bits beyond `0600`.
+
+### S8 — Bearer fingerprint on disk · Low
+
+`auth_fp = Ledger.Sha256(apiKey)` writes an unsalted SHA-256 of the live OAuth bearer into `requests.jsonl`.
+Preimage is infeasible against a high-entropy token, so this is not a key-recovery risk; it is a stable
+cross-session identifier in a file with weak permissions (**S7**). Truncate to the first 8 hex characters, or HMAC
+it with a per-install random salt.
+
+### S9 — No rate limiting · Low
+
+No per-client limit and no concurrency cap on `/v1/messages`. A misbehaving local client (or an authenticated
+attacker) can drive unbounded upstream spend. Add `AddRateLimiter` with a concurrency limiter, and consider a
+configurable daily cost ceiling checked against the ledger.
+
+---
+
+## 2. Correctness issues
+
+| # | Issue | File | Risk |
+|---|---|---|---|
+| C1 | `QuotaTracker` dictionaries mutated without synchronization | `QuotaTracker.cs:128,141` | **High** |
+| C2 | `FailureTracker` reads its quarantine map outside the lock | `FailureTracker.cs:97,104` | **High** |
+| C3 | `subscription_quota_limit` is configured but never consulted | `QuotaTracker.cs:116` | **High** |
+| C4 | Classifier request mutated in place, drifting across failovers | `Program.cs:525` | Medium |
+| C5 | `.force` pin read has a TOCTOU that surfaces as a 500 | `Program.cs:128` | Medium |
+| C6 | Forced route with no price data is logged as costing $0 | `Router.cs:287` | Medium |
+| C7 | Multi-line SSE `data:` payloads are truncated to the last line | `AnthropicNativeClient.cs:399` | Medium |
+| C8 | `prices update` crashes on a partially-parsed DeepSeek table | `PriceUpdater.cs:85` | Low |
+| C9 | `PriceStore.Save` is not atomic | `PriceStore.cs:227` | Low |
+| C10 | Peak-window `days` matched case-sensitively | `PriceStore.cs:70` | Low |
+| C11 | `RateAt` trusts its argument is UTC without checking `Kind` | `PriceStore.cs:63` | Low |
+
+### C1 / C2 — Unsynchronized dictionary access on the request path · **High**
+
+`QuotaTracker.Quarantine` writes to a plain `Dictionary<string, DateTime>` with **no lock at all**, while
+`QuarantinedIds` enumerates the same dictionary — also unlocked — once per routing attempt:
+
+```csharp
+// QuotaTracker.cs:127-144
+public void Quarantine(string model, DateTime now, int retryAfterSeconds) =>
+    _quarantineUntil[model] = now.AddSeconds(Math.Max(0, retryAfterSeconds));   // no lock
+
+public HashSet<string> QuarantinedIds(DateTime now) {
+    foreach (var (model, until) in _quarantineUntil)                             // no lock
+        if (now < until) ids.Add(model);
+}
+```
+
+`FailureTracker` has the mirror-image bug: `RecordFailure`/`QuarantineProvider` write `_quarantineUntil` under
+`lock (_consecutive)`, but `IsQuarantined` and `QuarantinedProviders` read it with no lock.
+
+Claude Code issues concurrent requests routinely — parallel tool calls, subagents, and background classifier calls
+all land on `/v1/messages` at once. A write landing during an enumeration throws
+`InvalidOperationException: Collection was modified`, which no catch clause in the handler covers, so the request
+dies as an unhandled 500. A concurrent write that triggers a `Dictionary` resize can, in the worst case, corrupt the
+bucket chain and spin a reader forever.
+
+**Fix.** Replace both maps with `ConcurrentDictionary<string, DateTime>`, and `_requests` with
+`ConcurrentDictionary<string, List<DateTime>>` whose lists stay lock-guarded (they are mutated by `RemoveAll`). That
+also removes the current asymmetry where one map is guarded by a lock named after a different map.
+
+### C3 — The soft quota filter is dead code · **High**
+
+`config/gateway.yaml` ships `subscription_quota_limit: 50`, documented as "max subscription-billed requests per
+model per rolling 5-hour window". `QuotaTracker.Exhausted` implements it. Nothing in `src/` ever calls it:
+
+```
+$ grep -rn "Exhausted(" --include=*.cs src/
+src/Confluente/QuotaTracker.cs:116:    public bool Exhausted(string model, DateTime now)
+```
+
+Only `QuarantinedIds` (the 429 backstop) feeds the router's exclusion set. The operator believes subscription
+depletion is being paced; it is not. The entire `_requests` bookkeeping — including the startup ledger replay
+(**P1**) — exists purely to feed a predicate nobody asks.
+
+**Fix.** In `Program.cs`, union the exhausted set into the exclusion passed to `Router.Route`:
+
+```csharp
+var excludedModels = quotaTracker.QuarantinedIds(now);
+excludedModels.UnionWith(cfg.Models.Where(m => m.Subscription && quotaTracker.Exhausted(m.Id, now)).Select(m => m.Id));
+```
+
+Add a router test that a model at the limit drops out of the candidate set — none exists today, which is why the
+suite stays green.
+
+### C4 — Classifier mutation drifts across failover attempts · Medium
+
+`ClassifierGuard.PrepareClassifierRequest(req, modelDef, provider.Wire)` mutates the **caller's** `req` in place:
+it sets `req.Thinking` and raises `req.MaxTokens`. `AnthropicNativeClient` deep-clones before its own mutations,
+precisely so "the caller's object survives intact for a 429 failover re-route" — but `ClassifierGuard` runs before
+that clone, so the protection does not apply to it.
+
+Consequence: attempt 1 routes against a model with `thinking: always_on`, which injects `thinking` into the request
+and raises `max_tokens` from 64 to 2048. Attempt 2 (after a failover) re-derives capabilities from the *mutated*
+request: `Capabilities.Derive` now emits a `thinking` tag that the original request never required, and
+`needCtx = est + req.MaxTokens` is 1984 tokens larger. The failover route is filtered against requirements the
+client never asked for — it can pick a different model than it should, or find no candidate at all and 529.
+
+`est` is likewise computed once before the loop while `req` changes inside it, so the two disagree from attempt 2 on.
+
+**Fix.** Clone inside `PrepareClassifierRequest` and return the prepared request, leaving the caller's copy
+pristine; or hoist capability derivation and `needCtx` out of the loop so every attempt filters against the request
+as it arrived.
+
+### C5 — `.force` pin read races with `force auto` · Medium
+
+```csharp
+var pin = File.Exists(pinFile) ? File.ReadAllText(pinFile).Trim() : null;
+```
+
+Runs on every request. If `confluente force auto` deletes `.force` between the two calls, `ReadAllText` throws
+`FileNotFoundException`, which no catch covers → 500. Wrap in try/catch, or better, cache the pin with a
+`FileSystemWatcher` (see **P3**).
+
+### C6 — Forced routes with no price are logged as free · Medium
+
+`Router.Make` falls back to `(CostIn: 0.0, CostOut: 0.0, "flat")` when the price store has no entry, while the
+ranked path uses `double.MaxValue` and refuses to route. A pinned model with no price data therefore writes
+`cost_est: 0` to the ledger on every request, silently understating spend for exactly the configuration an operator
+uses when experimenting with a new model. Use `double.NaN` (or null) and record the absence explicitly, so
+aggregation can distinguish "free" from "unknown".
+
+### C7 — Multi-line SSE data is truncated · Medium
+
+```csharp
+else if (line.StartsWith("data:", ...)) data = line[5..].Trim();   // overwrites, never appends
+```
+
+The SSE specification allows a single event to carry several `data:` lines, concatenated with `\n`. This assignment
+keeps only the last one. No current provider triggers it (Anthropic sends single-line data), so this is latent — but
+it fails silently and corrupts the relayed stream when it does fire. Accumulate into a `StringBuilder` and join with
+`\n`. Note the paired constraint in `SseWriter.EventAsync`, which documents that `dataJson` must not contain
+newlines: fixing the reader requires the writer to re-split, or both stay consistent by design.
+
+### C8 — `prices update` can crash mid-fetch · Low
+
+`PriceUpdater.FetchDeepSeekAsync` guards only `missPeak`/`missOff` before indexing, then reads `d["outPeak"]`
+unguarded → `KeyNotFoundException` on a page whose output row failed to parse. That exception is not in the caller's
+filter (`HttpRequestException or TaskCanceledException or InvalidDataException`), so it escapes `CliPrices` and
+aborts the whole update, discarding the providers not yet fetched. Same class of gap: `P()` calls
+`double.Parse` on regex captures and can throw `FormatException`. Guard the lookups and widen the catch.
+
+### C9 — `PriceStore.Save` is not atomic · Low
+
+`File.WriteAllText` straight onto `prices.json`. An interrupted write leaves a truncated file; `Load` tolerates it
+(falls back to seeds), so the failure is degraded-but-silent rather than fatal. Write to `prices.json.tmp` and
+`File.Move(..., overwrite: true)`.
+
+### C10 / C11 — Price-tier edge cases · Low
+
+`w.Days == "all"` / `== "weekdays"` is ordinal and case-sensitive, so a hand-edited `days: Weekdays` silently means
+"never peak" — the model then always bills at the off-peak rate in the estimate. Use
+`StringComparison.OrdinalIgnoreCase` and reject unknown values at load. Separately, `RateAt` derives the hour from
+the `DateTime` it is handed without asserting `Kind == Utc`; every current caller passes `DateTime.UtcNow`, but a
+future caller passing a local time gets a silently wrong tier. Assert, or take a `DateTimeOffset`.
+
+---
+
+## 3. Are the computations and the resulting dataset coherent?
+
+**No.** The ledger is the project's only record of what routing actually cost, and three independent defects make its
+rows internally inconsistent. Any `/stats` or reconciliation feature built on top of `requests.jsonl` today would
+report wrong numbers.
+
+### D1 — `cost_est` is not derived from the token counts stored beside it · **High**
+
+Every ledger row carries `input_tokens`, `output_tokens` and `cost_est`. The first two are the upstream's real
+counts when the provider reports them. `cost_est` is `RouteResult.Cost`, computed at routing time from
+`estPromptTokens` (a `chars / 4` heuristic) and `req.MaxTokens` — the *ceiling* on output, not the actual output:
+
+```csharp
+// Router.cs:256
+var cost = rate.CostIn * estPromptTokens / 1_000_000 + rate.CostOut * req.MaxTokens / 1_000_000;
+```
+
+A request that was allowed 8192 output tokens and produced 40 is billed in the ledger as if it produced 8192. Summing
+`cost_est` across the ledger overstates spend by whatever the average `max_tokens`-to-actual ratio is — routinely
+an order of magnitude. The row contains everything needed to compute the truth and does not do it.
+
+**Fix.** Keep `cost_est` (it is the number the ranking used, and it belongs in the row for auditing the decision) but
+add `cost_actual`, recomputed from the harvested `input_tokens`/`output_tokens` at ledger-append time. Extract a
+`CostCalculator.For(rate, inTokens, outTokens)` used by both sites so they cannot drift.
+
+### D2 — The OpenAI wire discards the upstream's real token counts · **High**
+
+`OpenAiWire.ParseChunk` and `ParseCompletion` both parse `prompt_tokens` correctly. `Program.cs` then ignores it:
+
+```csharp
+// Program.cs:681-683 (streaming)             // Program.cs:699-701 (non-streaming)
+if (chunk.CompletionTokens is int c2) outputTokens = c2;    outputTokens = completion.CompletionTokens ?? 0;
+if (chunk.FinishReason is string fr) finishReason = fr;     finishReason  = completion.FinishReason ?? "";
+//  chunk.PromptTokens — never read               completion.PromptTokens — never read
+```
+
+`inputTokens` therefore stays at `routed.EstPromptTokens` for every OpenAI-wire request, and the ledger records the
+`chars / 4` guess in a field the anthropic wire fills with ground truth. Rows from the two wires are not comparable,
+and calibrating the estimator against reality — the obvious next step for a cost router — is impossible from this
+data. One line per site fixes it: `if (chunk.PromptTokens is int p) inputTokens = p;`.
+
+### D3 — Three hand-written ledger schemas that have already drifted · Medium
+
+The ledger entry is constructed as an anonymous object at three separate sites (`Program.cs:209`, `:605`, `:706`).
+The dry-run row is missing `auth`, `auth_fp`, `unified_5h_utilization`, `unified_7d_utilization` and
+`unified_overage_status`; the other two carry them. A consumer reading the file must treat every field as optional
+and cannot tell "absent because dry-run" from "absent because the provider sent no quota header". `QuotaTracker`
+already depends on this schema (`billing`, `model`, `ts` are load-bearing per its own doc comment) with no
+versioning to protect it.
+
+**Fix.** One `LedgerEntry` record, one `Ledger.Append(LedgerEntry)` overload, a `schema_version` field, and nullable
+fields written explicitly as `null` rather than omitted.
+
+### D4 — Streaming providers that omit usage record zero output · Medium
+
+If an OpenAI-wire provider does not send a final usage chunk, `outputTokens` stays 0 and the ledger claims the
+request produced nothing — while `cost_est` simultaneously claims it produced `max_tokens`. The same row asserts both.
+Record `output_tokens: null` when no usage arrived, and count such rows so the gap is visible.
+
+### D5 — `cache_hit_in` is collected, stored, and never used · Low
+
+`PriceDef.CacheHitIn` / `OffPeakCacheHitIn` are scraped by all four fetchers, persisted in `prices.json`, and read
+back by `PriceStore`. No cost computation references them. Claude Code sends `cache_control` blocks on the system
+prompt, so cache hits are the dominant input mode in a real session, and the router ranks every model at its
+cache-*miss* rate — systematically mis-ranking providers whose cache discount differs (DeepSeek's is ~10×). Either
+model the cache-hit fraction in the ranking or document the field as informational.
+
+### D6 — The estimator over-counts structured payloads · Low
+
+`EstimateInputTokens` counts `chars / 4` over raw JSON, including braces, quotes and schema keywords. For
+tool-heavy Claude Code requests the JSON structural overhead is a large fraction of the payload, so the estimate runs
+high — which inflates `cost_est` (**D1**) and tightens the context filter (`Context >= est + max_tokens`) enough to
+exclude models that would in fact have fit. The code's own comment flags SharpToken calibration as pending; **D2** is
+the prerequisite, since calibration needs real counts to calibrate against.
+
+---
+
+## 4. Performance bottlenecks
+
+| # | Bottleneck | File | Risk |
+|---|---|---|---|
+| P1 | Full ledger replayed synchronously at every startup | `QuotaTracker.cs:52` | **High** |
+| P2 | Whole request payload serialized + deserialized per attempt | `AnthropicNativeClient.cs:358,429` | **High** |
+| P3 | Two filesystem syscalls per request for the `.force` pin | `Program.cs:128` | Medium |
+| P4 | `EstimateInputTokens` materializes the entire payload as strings | `Translator.cs:432` | Medium |
+| P5 | Ledger append: global lock + open/close/flush per request | `Ledger.cs:43` | Medium |
+| P6 | `HttpClient` with an infinite timeout and no connection lifetime | `Program.cs:62` | Medium |
+| P7 | `requests.jsonl` never rotates | `Ledger.cs` | Medium |
+
+### P1 — Unbounded startup replay · **High**
+
+`QuotaTracker`'s constructor reads **every line of every `*.jsonl` file** in the ledger directory, parses each as
+JSON, and keeps every subscription-billed timestamp in memory — with no date filter, even though only the trailing
+5 hours can ever matter. Combined with **P7** (the file never rotates) this grows without bound: a few months of
+routine use is hundreds of megabytes parsed synchronously before the listener accepts its first connection. And per
+**C3** the resulting data structure is never read.
+
+**Fix.** Filter during the replay — `if (when < DateTime.UtcNow - Window) continue;` — and read the newest file
+backwards, stopping at the first out-of-window timestamp. That turns an O(all history) startup into O(5 hours).
+
+### P2 — Double payload copy per attempt · **High**
+
+```csharp
+req = JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
+```
+
+Both `StreamAsync` and `CompleteAsync` open with this. For a Claude Code session near its context limit the request
+is multiple megabytes; this allocates a full string copy plus a full object graph copy, per attempt, before the
+request even leaves the process. On failover it happens again. Every one of those strings is large enough for the
+Large Object Heap, so the cost is gen-2 pressure, not just allocation.
+
+The clone exists to protect the caller's `req` from `NormalizeToolChoice` / `StripThinkingBlocks` / the `Model` and
+`Stream` assignments — four narrow, well-understood mutations.
+
+**Fix.** Serialize once to a `byte[]`/`PooledByteBufferWriter` and send that, applying the mutations to a shallow
+copy that shares the untouched `JsonElement`s (they are immutable views over their own backing buffer). Failing that,
+snapshot and restore only the four mutated fields, which needs no copy at all.
+
+### P3 — Pin file polled per request · Medium
+
+`File.Exists` + `File.ReadAllText` on every `/v1/messages` — two syscalls on the hot path for a value that changes
+only when the operator runs `force`. Cache it behind a `FileSystemWatcher`, or at minimum a 1-second TTL. Fixes
+**C5** at the same time.
+
+### P4 — Estimator allocates the payload again · Medium
+
+```csharp
+r.Messages.Sum(m => m.Content.ToString().Length)
+```
+
+`JsonElement.ToString()` on an array re-serializes the element into a fresh string purely to take its `.Length`.
+Every message, every request — and `count_tokens` exposes it unauthenticated (**S4**). `GetRawText()` has the same
+problem; what is wanted is the raw span length. Compute it once at deserialization time, or use a
+`Utf8JsonReader` pass that counts bytes without materializing.
+
+### P5 — Ledger writes serialize the request path · Medium
+
+`File.AppendAllText` under a process-wide `lock` opens the file, writes, flushes and closes — synchronous blocking
+I/O executed on the async request path while holding a lock every other request needs. At low request rates this is
+invisible; with parallel subagents it is a hard serialization point, and it blocks a thread-pool thread while doing it.
+
+**Fix.** A `System.Threading.Channels` producer/consumer with a single background writer holding one open
+`StreamWriter`, flushed on an interval. `Append` becomes a non-blocking `TryWrite`.
+
+### P6 — No upstream timeout · Medium
+
+`new HttpClient { Timeout = Timeout.InfiniteTimeSpan }` is correct for streaming responses but means a provider that
+accepts the connection and then goes silent hangs the request forever — no failover, no error, the client just waits.
+Nothing sets `PooledConnectionLifetime` either, so a provider's DNS change is never picked up in a long-running
+process.
+
+**Fix.** Keep the infinite overall timeout, but set a per-request `CancellationTokenSource` timeout covering
+connect + response-headers (`HttpCompletionOption.ResponseHeadersRead` already splits this out cleanly), and a
+`SocketsHttpHandler` with `PooledConnectionLifetime = TimeSpan.FromMinutes(5)` and an explicit `ConnectTimeout`.
+
+### P7 — No ledger rotation · Medium
+
+`requests.jsonl` grows forever. Drives **P1**, and eventually makes the file unwieldy for any consumer. Roll daily
+(`requests-YYYY-MM-DD.jsonl` — `QuotaTracker` already globs `*.jsonl`, so the reader needs no change) and prune
+beyond a configurable retention.
+
+---
+
+## 5. Is a refactor worth the effort?
+
+Yes, but a targeted one. The codebase is in good shape overall — the documentation is unusually thorough, the wire
+DTOs are well factored, and the pure logic (`Router`, `ClassifierGuard`, `Translator`, `QuotaExhaustion`) is
+genuinely unit-testable and well tested. The problems are concentrated in three places, and all three are the places
+the defects above cluster.
+
+**R1 — Break up `Program.cs` (740 lines) · High value.** The `/v1/messages` handler is one ~260-line lambda holding
+the failover loop, the dry-run path, key resolution, nine catch clauses and two of the three ledger schemas. It is
+the only significant part of the system with no direct test coverage, and **C4**, **D1**, **D2** and **D3** all live
+inside it. Extract a `MessagesEndpoint` class with the loop as an explicit state machine
+(`RouteAttempt` → `Outcome { Served, FailOver, Terminal }`), so each attempt's inputs are visible and testable. The
+catch ladder is currently the control flow; make it produce values instead.
+
+**R2 — One `LedgerEntry` record · High value, low effort.** Kills **D3**, is the precondition for **D1**'s
+`cost_actual`, and takes an afternoon. Do this first — it is the cheapest item on the list with the largest
+correctness return.
+
+**R3 — Consolidate the two trackers · High value, low effort.** `QuotaTracker` and `FailureTracker` are the same
+pattern (a quarantine map plus a counter) implemented twice with three different locking disciplines between them,
+which is exactly why **C1** and **C2** exist. Extract a single `Quarantine<TKey>` type over `ConcurrentDictionary`,
+keep the two call sites as thin wrappers, and both bugs become unrepresentable.
+
+**R4 — A `Pricing` module · Medium value.** `RateAt`, the ranking formula and the (missing) actual-cost computation
+are the system's reason to exist and are currently spread across `PriceStore`, `Router.Route` and `Router.Make` with
+inconsistent missing-price semantics (**C6**). One module owning "what does this cost" would close **C6**, **D1**
+and **D5** together.
+
+**Not worth refactoring.** `Translator.SanitizePattern` and `EscapeBracketInClass` are gnarly, but they are pure,
+well-commented, covered by tests, and encode hard-won knowledge about four providers' regex validators — leave them
+alone. `PriceUpdater`'s scrapers are inherently brittle by nature, not by construction; they fail loudly and degrade
+correctly (**C8** aside). The wire DTO layer needs nothing.
+
+---
+
+## Suggested order
+
+1. **S1** (auth bypass) and **S3** (rebinding) — together, they are the only issues with an external attacker in the loop.
+2. **C1**/**C2** via **R3** — stability under the concurrency the client actually generates.
+3. **R2**, then **D2** and **D1** — make the ledger mean what it says before anything is built on it.
+4. **C3** — either wire up the filter or delete the setting and its bookkeeping; shipping a config key that does nothing is worse than either.
+5. **P1** + **P7** — bound the startup cost before the ledger gets large enough to matter.
+6. **C4**, **C5**, **P2**, **P3** — hot-path correctness and cost.
+7. **R1** — once the above have shown exactly which seams the handler needs.
