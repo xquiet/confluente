@@ -13,19 +13,23 @@ mitigates but does not eliminate — a local gateway is reachable by every proce
 
 ## 1. Security issues
 
-| # | Issue | File | Risk |
-|---|---|---|---|
-| S1 | Subscription auth accepts any string with the right prefix | `Auth.cs:30,47` | **High** |
-| S2 | Gateway token compared non-constant-time | `Auth.cs:46` | Medium |
-| S3 | No `Host`-header validation → DNS rebinding | `Program.cs:49-51` | Medium |
-| S4 | Unauthenticated endpoints (`count_tokens`, `models`, `healthz`) | `Program.cs:64,66,85` | Medium |
-| S5 | Upstream error bodies relayed verbatim to the client | `Program.cs:283,293,299` | Medium |
-| S6 | Default shipped token is a publicly known string | `config/gateway.yaml:2` | Low-Medium |
-| S7 | Ledger and key files written/read with no permission check | `Ledger.cs:43`, `Config.cs:338` | Low-Medium |
-| S8 | Unsalted SHA-256 of the OAuth bearer persisted to disk | `Ledger.cs:53`, `Program.cs:511` | Low |
-| S9 | No request rate limiting or concurrency cap | `Program.cs:94` | Low |
+| # | Issue | File | Risk | Status |
+|---|---|---|---|---|
+| S1 | Subscription auth accepts any string with the right prefix | `Auth.cs:30,47` | **High** | **Fixed** |
+| S2 | Gateway token compared non-constant-time | `Auth.cs:46` | Medium | **Fixed** (with S1) |
+| S3 | No `Host`-header validation → DNS rebinding | `Program.cs:49-51` | Medium | **Fixed** |
+| S6 | Default shipped token is a publicly known string | `config/gateway.yaml:2` | Low-Medium | **Fixed** (with S1) |
+| S4 | Unauthenticated endpoints (`count_tokens`, `models`, `healthz`) | `Program.cs:64,66,85` | Medium | open |
+| S5 | Upstream error bodies relayed verbatim to the client | `Program.cs:283,293,299` | Medium | open |
+| S7 | Ledger and key files written/read with no permission check | `Ledger.cs:43`, `Config.cs:338` | Low-Medium | open |
+| S8 | Unsalted SHA-256 of the OAuth bearer persisted to disk | `Ledger.cs:53`, `Program.cs:511` | Low | open |
+| S9 | No request rate limiting or concurrency cap | `Program.cs:94` | Low | open |
 
-### S1 — Subscription auth is a shape check, not a verification · **High**
+> **S1, S2, S3 and S6 were fixed on 2026-09-15.** The sections below are kept as
+> the record of what was wrong and why; each carries a note describing what
+> shipped. Line references point at the pre-fix code.
+
+### S1 — Subscription auth is a shape check, not a verification · **High** · FIXED
 
 ```csharp
 // Auth.cs
@@ -58,32 +62,42 @@ public static bool Check(string mode, string gatewayToken, string sent) => mode 
 };
 ```
 
-Minimum viable change, if the passthrough ergonomics must be preserved: add `allow_unverified_oauth: false` to
-`gateway.yaml`, default it off, and fail startup when `auth_mode` is `both`/`subscription` while the token is still
-the shipped default. Longer term, validate the bearer once against Anthropic (`GET /v1/organizations/me` or an
-equivalent cheap call) and cache the result for a few minutes.
+**Shipped.** The prefix check is now a routing signal only; every auth mode requires the gateway token. Because a
+subscription client's `Authorization` header is occupied by the OAuth bearer bound for upstream, the token travels in
+a second header, `X-Confluente-Token`, which Claude Code sends via `ANTHROPIC_CUSTOM_HEADERS`:
 
-### S2 — Timing-unsafe token comparison · Medium
+```csharp
+// Auth.cs — every mode requires the token; they differ only in which header carries it
+if (gatewayToken.Length == 0) return false;                  // empty token authenticates nobody
+var staticOk       = FixedTimeEquals(sent, gatewayToken);
+var subscriptionOk = FixedTimeEquals(headerToken, gatewayToken) && IsOAuthBearer(sent);
+return mode switch { "static" => staticOk, "subscription" => subscriptionOk, _ => staticOk || subscriptionOk };
+```
+
+Both wrappers (`tools/ccgw.sh`, `packaging/confluente-claude.sh`) set the header in their subscription path and
+clear it in their static path, so a shell that used both in turn cannot leak one into the other. Verified live: an
+`sk-ant-oat01-` bearer alone, with a wrong side token, and with no credentials all return 401; token-as-bearer,
+OAuth-plus-side-token and `x-api-key` all return 200 and route normally.
+
+### S2 — Timing-unsafe token comparison · Medium · FIXED
 
 `sent == gatewayToken` short-circuits on the first differing byte. Over loopback the timing signal is small but not
-absent, and the gateway answers unlimited attempts (**S9**). Use `CryptographicOperations.FixedTimeEquals` over the
-UTF-8 bytes, comparing lengths separately.
+absent, and the gateway answers unlimited attempts (**S9**).
 
-### S3 — DNS rebinding · Medium
+**Shipped.** `Auth.FixedTimeEquals` wraps `CryptographicOperations.FixedTimeEquals` over the UTF-8 bytes; both
+comparisons in `Check` go through it.
+
+### S3 — DNS rebinding · Medium · FIXED
 
 Kestrel binds `http://127.0.0.1:8787` and accepts any `Host`. An attacker-controlled domain whose DNS flips to
 127.0.0.1 after the page loads becomes same-origin with the gateway, and the browser will then issue credentialed
 cross-origin requests that CORS no longer restricts. Combined with **S1**, the page needs no secret at all.
 
-**Fix.** Reject requests whose `Host` is not `127.0.0.1:<port>` / `localhost:<port>`, as a middleware before routing:
-
-```csharp
-app.Use(async (ctx, next) => {
-    var host = ctx.Request.Host.Host;
-    if (host is not ("127.0.0.1" or "localhost" or "[::1]" or "::1")) { ctx.Response.StatusCode = 421; return; }
-    await next();
-});
-```
+**Shipped.** `HostGuard` (new file) builds an allow-list from the configured bind — the loopback names, plus the
+bind's own host when it names something specific — and a middleware ahead of every route answers 421 to anything
+else. A wildcard bind contributes nothing beyond loopback, so the guard cannot be widened by accident. Verified
+live: `Host: evil.example` and `Host: 127.0.0.1.nip.io` get 421 on `/v1/messages`, `/healthz` and `/v1/models`
+*even with a valid token*, while `127.0.0.1` and `localhost` pass.
 
 ### S4 — Unauthenticated endpoints · Medium
 
@@ -101,11 +115,26 @@ that key material never reaches a log or a client — this path does not enforce
 message to the client (`upstream deepseek returned 400`), log the body locally, and scrub any `sk-` token-shaped
 substring before either.
 
-### S6 — Shipped default token · Low-Medium
+### S6 — Shipped default token · Low-Medium · FIXED
 
 `token: local-only-token` ships in `config/gateway.yaml` and is reproduced in `README.md`. With **S1** it is largely
-moot, but once S1 is fixed this becomes the whole authentication boundary. Generate a token on first run if the
-value is still the default, write it back, and print it.
+moot, but once S1 is fixed this becomes the whole authentication boundary.
+
+**Shipped.** Two parts.
+
+The gateway refuses to start while the token is empty or still `GatewaySettings.DefaultToken`, printing a freshly
+generated value to paste in. Writing the file back automatically was rejected: a gateway that rewrites its own
+config on startup surprises the operator and fights with packaging, and the refusal already makes the problem
+impossible to miss.
+
+More importantly, the token no longer belongs in `gateway.yaml` at all. That file is tracked in git *and* installs
+as `/etc/confluente/gateway.yaml`, so a real secret written there would be committed and shipped to every RPM user —
+the same failure as the placeholder, with a longer fuse. `token_file:` (default `~/.secrets/confluente.key`) now
+takes precedence over an inline `token:`, matching how provider keys have always worked. Both wrappers resolve the
+token the same way, so there is one rule, not two.
+
+An unreadable or empty `token_file` refuses startup naming the path, rather than silently falling back to the
+inline value — a fallback would turn a typo'd path into a gateway running on the placeholder.
 
 ### S7 — File permissions unchecked · Low-Medium
 
@@ -471,7 +500,7 @@ correctly (**C8** aside). The wire DTO layer needs nothing.
 
 ## Suggested order
 
-1. **S1** (auth bypass) and **S3** (rebinding) — together, they are the only issues with an external attacker in the loop.
+1. ~~**S1** (auth bypass) and **S3** (rebinding) — together, they are the only issues with an external attacker in the loop.~~ **Done 2026-09-15** (with S2 and S6).
 2. **C1**/**C2** via **R3** — stability under the concurrency the client actually generates.
 3. **R2**, then **D2** and **D1** — make the ledger mean what it says before anything is built on it.
 4. **C3** — either wire up the filter or delete the setting and its bookkeeping; shipping a config key that does nothing is worse than either.

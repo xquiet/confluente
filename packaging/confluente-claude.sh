@@ -67,8 +67,9 @@ Usage:
   -s, --subscription
                    subscription session: claude authenticates with its own
                    OAuth token (run \`claude setup-token\` once); the gateway
-                   forwards it to the Anthropic provider. No static token
-                   is sent. Any model argument pins that model instead.
+                   forwards it to the Anthropic provider. The gateway token
+                   travels in X-Confluente-Token instead of the bearer.
+                   Any model argument pins that model instead.
 
 Examples:
   $PROG                          auto routing
@@ -135,10 +136,21 @@ CC_BIND="$(sed -n 's/^bind:[[:space:]]*//p' "$CC_GWCFG" | head -n1 | tr -d '\r')
 CC_BIND="${CC_BIND%/}"
 [ -n "$CC_BIND" ] || die "cannot read bind from: $CC_GWCFG"
 
-if [ "$CC_SUB" -eq 0 ]; then
+# Both modes need the token: static sends it as the bearer, subscription in
+# X-Confluente-Token alongside the OAuth bearer. Resolved as the gateway
+# resolves it — token_file (a file holding the bare token) wins over an inline
+# token:, so the secret stays out of the tracked/packaged config.
+CC_TOKENFILE="$(sed -n 's/^token_file:[[:space:]]*//p' "$CC_GWCFG" | head -n1 | tr -d '\r"')"
+if [ -n "$CC_TOKENFILE" ]; then
+    case "$CC_TOKENFILE" in
+        "~/"*) CC_TOKENFILE="$HOME/${CC_TOKENFILE#\~/}" ;;
+    esac
+    [ -r "$CC_TOKENFILE" ] || die "token_file not readable: $CC_TOKENFILE"
+    CC_TOKEN="$(tr -d '\r\n' < "$CC_TOKENFILE")"
+else
     CC_TOKEN="$(sed -n 's/^token:[[:space:]]*//p' "$CC_GWCFG" | head -n1 | tr -d '\r"')"
-    [ -n "$CC_TOKEN" ] || die "cannot read token from: $CC_GWCFG"
 fi
+[ -n "$CC_TOKEN" ] || die "cannot read gateway token from: $CC_GWCFG"
 
 # Gateway already answering? Otherwise offer to bring one up.
 if ! cc_healthy; then
@@ -188,9 +200,12 @@ fi
 export ANTHROPIC_BASE_URL="$CC_BIND"
 
 if [ "$CC_SUB" -eq 1 ]; then
-    # Subscription mode: claude authenticates with its own OAuth token, so
-    # any inherited static credential is neutralized.
+    # Subscription mode: claude authenticates upstream with its own OAuth
+    # token, so any inherited static credential is neutralized. That bearer
+    # does not authenticate to the gateway (its sk-ant-oat01- prefix is
+    # public), so the gateway token rides alongside it in X-Confluente-Token.
     unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
+    export ANTHROPIC_CUSTOM_HEADERS="X-Confluente-Token: $CC_TOKEN"
     export ANTHROPIC_MODEL="$CC_MODEL"
     export ANTHROPIC_SMALL_FAST_MODEL=auto
     export ANTHROPIC_DEFAULT_OPUS_MODEL=auto
@@ -198,6 +213,8 @@ if [ "$CC_SUB" -eq 1 ]; then
     export ANTHROPIC_DEFAULT_HAIKU_MODEL=auto
 else
     export ANTHROPIC_AUTH_TOKEN="$CC_TOKEN"
+    # static mode: the token IS the bearer, so the side header is redundant.
+    unset ANTHROPIC_CUSTOM_HEADERS
     export ANTHROPIC_MODEL="$CC_MODEL"
     export ANTHROPIC_SMALL_FAST_MODEL=auto
 fi
