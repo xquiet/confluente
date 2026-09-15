@@ -160,21 +160,24 @@ configurable daily cost ceiling checked against the ledger.
 
 ## 2. Correctness issues
 
-| # | Issue | File | Risk |
-|---|---|---|---|
-| C1 | `QuotaTracker` dictionaries mutated without synchronization | `QuotaTracker.cs:128,141` | **High** |
-| C2 | `FailureTracker` reads its quarantine map outside the lock | `FailureTracker.cs:97,104` | **High** |
-| C3 | `subscription_quota_limit` is configured but never consulted | `QuotaTracker.cs:116` | **High** |
-| C4 | Classifier request mutated in place, drifting across failovers | `Program.cs:525` | Medium |
-| C5 | `.force` pin read has a TOCTOU that surfaces as a 500 | `Program.cs:128` | Medium |
-| C6 | Forced route with no price data is logged as costing $0 | `Router.cs:287` | Medium |
-| C7 | Multi-line SSE `data:` payloads are truncated to the last line | `AnthropicNativeClient.cs:399` | Medium |
-| C8 | `prices update` crashes on a partially-parsed DeepSeek table | `PriceUpdater.cs:85` | Low |
-| C9 | `PriceStore.Save` is not atomic | `PriceStore.cs:227` | Low |
-| C10 | Peak-window `days` matched case-sensitively | `PriceStore.cs:70` | Low |
-| C11 | `RateAt` trusts its argument is UTC without checking `Kind` | `PriceStore.cs:63` | Low |
+| # | Issue | File | Risk | Status |
+|---|---|---|---|---|
+| C1 | `QuotaTracker` dictionaries mutated without synchronization | `QuotaTracker.cs:128,141` | **High** | **Fixed** |
+| C2 | `FailureTracker` reads its quarantine map outside the lock | `FailureTracker.cs:97,104` | **High** | **Fixed** |
+| C3 | `subscription_quota_limit` is configured but never consulted | `QuotaTracker.cs:116` | **High** | **Fixed** |
+| C4 | Classifier request mutated in place, drifting across failovers | `Program.cs:525` | Medium | open |
+| C5 | `.force` pin read has a TOCTOU that surfaces as a 500 | `Program.cs:128` | Medium | open |
+| C6 | Forced route with no price data is logged as costing $0 | `Router.cs:287` | Medium | open |
+| C7 | Multi-line SSE `data:` payloads are truncated to the last line | `AnthropicNativeClient.cs:399` | Medium | open |
+| C8 | `prices update` crashes on a partially-parsed DeepSeek table | `PriceUpdater.cs:85` | Low | open |
+| C9 | `PriceStore.Save` is not atomic | `PriceStore.cs:227` | Low | open |
+| C10 | Peak-window `days` matched case-sensitively | `PriceStore.cs:70` | Low | open |
+| C11 | `RateAt` trusts its argument is UTC without checking `Kind` | `PriceStore.cs:63` | Low | open |
 
-### C1 / C2 — Unsynchronized dictionary access on the request path · **High**
+> **C1, C2 and C3 were fixed on 2026-09-15**, together with **P1**. Line
+> references point at the pre-fix code.
+
+### C1 / C2 — Unsynchronized dictionary access on the request path · **High** · FIXED
 
 `QuotaTracker.Quarantine` writes to a plain `Dictionary<string, DateTime>` with **no lock at all**, while
 `QuarantinedIds` enumerates the same dictionary — also unlocked — once per routing attempt:
@@ -199,11 +202,25 @@ all land on `/v1/messages` at once. A write landing during an enumeration throws
 dies as an unhandled 500. A concurrent write that triggers a `Dictionary` resize can, in the worst case, corrupt the
 bucket chain and spin a reader forever.
 
-**Fix.** Replace both maps with `ConcurrentDictionary<string, DateTime>`, and `_requests` with
-`ConcurrentDictionary<string, List<DateTime>>` whose lists stay lock-guarded (they are mutated by `RemoveAll`). That
-also removes the current asymmetry where one map is guarded by a lock named after a different map.
+**Shipped**, as the **R3** consolidation. Both quarantine maps are now one `Quarantine` type over a
+`ConcurrentDictionary`, so neither tracker owns raw dictionary state and the bug cannot be reintroduced in one of
+them alone. `_requests` became a `ConcurrentDictionary<string, List<DateTime>>` whose lists are individually locked
+(they are still mutated by `RemoveAll`), which also drops the old global lock to per-model contention.
 
-### C3 — The soft quota filter is dead code · **High**
+Two things the consolidation surfaced that the audit had missed:
+
+- The trackers deliberately **disagree** about a zero cooldown. `QuotaTracker` treats `Retry-After: 0` as "no
+  quarantine"; `FailureTracker` always wants a real cooldown. Unifying on a floor of 1 broke an existing test, so
+  `Quarantine.Bench` imposes no floor and each caller clamps its own input.
+- `Bench` extends a deadline but never shortens one. A transient 60s failure landing after a 1800s credit-exhaustion
+  bench must not release the account-empty provider early — with two maps and two code paths that ordering was
+  previously luck.
+
+Regression cover: `QuarantineTests.ConcurrentBenchAndProbe_KeepsEveryKey` and
+`ConcurrentBenchAndEnumerate_DoesNotThrow`. Verified they are not vacuous by temporarily reverting `Quarantine` to a
+plain `Dictionary` — the lost-write test fails, confirming it catches the original defect.
+
+### C3 — The soft quota filter is dead code · **High** · FIXED
 
 `config/gateway.yaml` ships `subscription_quota_limit: 50`, documented as "max subscription-billed requests per
 model per rolling 5-hour window". `QuotaTracker.Exhausted` implements it. Nothing in `src/` ever calls it:
@@ -217,15 +234,19 @@ Only `QuarantinedIds` (the 429 backstop) feeds the router's exclusion set. The o
 depletion is being paced; it is not. The entire `_requests` bookkeeping — including the startup ledger replay
 (**P1**) — exists purely to feed a predicate nobody asks.
 
-**Fix.** In `Program.cs`, union the exhausted set into the exclusion passed to `Router.Route`:
+**Shipped.** `QuotaTracker.ExhaustedIds` returns the subscription models at their limit, and `Program.cs` unions it
+into the model-exclusion set beside the 429 quarantine. The subscription-eligible id list is computed once at
+startup, since only those models can burn subscription quota.
 
-```csharp
-var excludedModels = quotaTracker.QuarantinedIds(now);
-excludedModels.UnionWith(cfg.Models.Where(m => m.Subscription && quotaTracker.Exhausted(m.Id, now)).Select(m => m.Id));
-```
+One coupled bug found while verifying it: the **dry-run path never called `Record`**, yet it writes
+`billing: subscription` to the ledger — which the startup replay *does* count. The live counter and the file it is
+rebuilt from therefore disagreed, and a restart would invent spend that the running process never saw. Dry-run now
+records like the real path.
 
-Add a router test that a model at the limit drops out of the candidate set — none exists today, which is why the
-suite stays green.
+Verified live with `subscription_quota_limit: 2`: Opus serves 2 requests, then routing moves to Sonnet, then Haiku,
+then falls through to paid `deepseek-v4-flash` — each subscription model spending exactly its allowance before
+stepping aside, and the request still getting served rather than 529-ing. After a restart the eleventh request still
+routes to deepseek, confirming the ledger replay carries the spend across process boundaries.
 
 ### C4 — Classifier mutation drifts across failover attempts · Medium
 
@@ -379,17 +400,17 @@ the prerequisite, since calibration needs real counts to calibrate against.
 
 ## 4. Performance bottlenecks
 
-| # | Bottleneck | File | Risk |
-|---|---|---|---|
-| P1 | Full ledger replayed synchronously at every startup | `QuotaTracker.cs:52` | **High** |
-| P2 | Whole request payload serialized + deserialized per attempt | `AnthropicNativeClient.cs:358,429` | **High** |
-| P3 | Two filesystem syscalls per request for the `.force` pin | `Program.cs:128` | Medium |
-| P4 | `EstimateInputTokens` materializes the entire payload as strings | `Translator.cs:432` | Medium |
-| P5 | Ledger append: global lock + open/close/flush per request | `Ledger.cs:43` | Medium |
-| P6 | `HttpClient` with an infinite timeout and no connection lifetime | `Program.cs:62` | Medium |
-| P7 | `requests.jsonl` never rotates | `Ledger.cs` | Medium |
+| # | Bottleneck | File | Risk | Status |
+|---|---|---|---|---|
+| P1 | Full ledger replayed synchronously at every startup | `QuotaTracker.cs:52` | **High** | **Partly fixed** |
+| P2 | Whole request payload serialized + deserialized per attempt | `AnthropicNativeClient.cs:358,429` | **High** | open |
+| P3 | Two filesystem syscalls per request for the `.force` pin | `Program.cs:128` | Medium | open |
+| P4 | `EstimateInputTokens` materializes the entire payload as strings | `Translator.cs:432` | Medium | open |
+| P5 | Ledger append: global lock + open/close/flush per request | `Ledger.cs:43` | Medium | open |
+| P6 | `HttpClient` with an infinite timeout and no connection lifetime | `Program.cs:62` | Medium | open |
+| P7 | `requests.jsonl` never rotates | `Ledger.cs` | Medium | open |
 
-### P1 — Unbounded startup replay · **High**
+### P1 — Unbounded startup replay · **High** · PARTLY FIXED
 
 `QuotaTracker`'s constructor reads **every line of every `*.jsonl` file** in the ledger directory, parses each as
 JSON, and keeps every subscription-billed timestamp in memory — with no date filter, even though only the trailing
@@ -397,8 +418,14 @@ JSON, and keeps every subscription-billed timestamp in memory — with no date f
 routine use is hundreds of megabytes parsed synchronously before the listener accepts its first connection. And per
 **C3** the resulting data structure is never read.
 
-**Fix.** Filter during the replay — `if (when < DateTime.UtcNow - Window) continue;` — and read the newest file
-backwards, stopping at the first out-of-window timestamp. That turns an O(all history) startup into O(5 hours).
+**Partly shipped.** The replay now drops out-of-window entries as it reads them, so the *retained* set is bounded by
+the trailing 5 hours instead of by the whole history. The constructor also takes an optional `utcNow`, which the
+tests use to pin the window.
+
+Still open: the replay continues to *read and parse* every line before discarding it, so startup cost remains
+O(file size) even though memory is now O(5 hours). Closing that means reading the newest file backwards and stopping
+at the first out-of-window timestamp — worth doing together with **P7** (rotation), since with daily files the
+newest file is already small and the backwards read becomes a minor refinement rather than the main lever.
 
 ### P2 — Double payload copy per attempt · **High**
 
@@ -481,10 +508,12 @@ catch ladder is currently the control flow; make it produce values instead.
 `cost_actual`, and takes an afternoon. Do this first — it is the cheapest item on the list with the largest
 correctness return.
 
-**R3 — Consolidate the two trackers · High value, low effort.** `QuotaTracker` and `FailureTracker` are the same
-pattern (a quarantine map plus a counter) implemented twice with three different locking disciplines between them,
-which is exactly why **C1** and **C2** exist. Extract a single `Quarantine<TKey>` type over `ConcurrentDictionary`,
-keep the two call sites as thin wrappers, and both bugs become unrepresentable.
+**R3 — Consolidate the two trackers · High value, low effort. DONE 2026-09-15.** `QuotaTracker` and `FailureTracker`
+were the same pattern (a quarantine map plus a counter) implemented twice with three different locking disciplines
+between them, which is exactly why **C1** and **C2** existed. A single `Quarantine` type over `ConcurrentDictionary`
+now owns every bench; the trackers are thin wrappers, and both bugs are unrepresentable. It also forced two implicit
+behaviours into the open — the zero-cooldown disagreement and the never-shorten rule — which are now documented and
+tested rather than accidental.
 
 **R4 — A `Pricing` module · Medium value.** `RateAt`, the ranking formula and the (missing) actual-cost computation
 are the system's reason to exist and are currently spread across `PriceStore`, `Router.Route` and `Router.Make` with
@@ -501,9 +530,9 @@ correctly (**C8** aside). The wire DTO layer needs nothing.
 ## Suggested order
 
 1. ~~**S1** (auth bypass) and **S3** (rebinding) — together, they are the only issues with an external attacker in the loop.~~ **Done 2026-09-15** (with S2 and S6).
-2. **C1**/**C2** via **R3** — stability under the concurrency the client actually generates.
-3. **R2**, then **D2** and **D1** — make the ledger mean what it says before anything is built on it.
-4. **C3** — either wire up the filter or delete the setting and its bookkeeping; shipping a config key that does nothing is worse than either.
-5. **P1** + **P7** — bound the startup cost before the ledger gets large enough to matter.
+2. ~~**C1**/**C2** via **R3** — stability under the concurrency the client actually generates.~~ **Done 2026-09-15.**
+3. ~~**C3** — either wire up the filter or delete the setting and its bookkeeping.~~ **Done 2026-09-15** (wired up).
+4. **R2**, then **D2** and **D1** — make the ledger mean what it says before anything is built on it. ← **next**
+5. **P7**, finishing **P1** — rotate the ledger, then make the replay O(newest file) rather than O(history).
 6. **C4**, **C5**, **P2**, **P3** — hot-path correctness and cost.
 7. **R1** — once the above have shown exactly which seams the handler needs.

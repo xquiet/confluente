@@ -73,8 +73,76 @@ public class QuotaTrackerTests
             $"{{\"ts\":\"{T0.AddHours(-6):o}\",\"model\":\"claude-opus-5\",\"billing\":\"subscription\"}}",
             "garbage line"
         });
-        var t = new QuotaTracker(dir, 0);
+        var t = new QuotaTracker(dir, 0, utcNow: T0);
         Assert.Equal(1, t.CountInWindow("claude-opus-5", T0));
+    }
+
+    [Fact]
+    public void RebuildFromLedger_SkipsEntriesOlderThanTheWindow()
+    {
+        // Only the trailing 5h can affect a count, so the replay drops the
+        // rest instead of retaining the ledger's whole history (the startup
+        // cost grew with the file, which never rotates).
+        var dir = TempDir();
+        File.WriteAllLines(Path.Combine(dir, "requests.jsonl"), new[]
+        {
+            $"{{\"ts\":\"{T0.AddHours(-100):o}\",\"model\":\"claude-opus-5\",\"billing\":\"subscription\"}}",
+            $"{{\"ts\":\"{T0.AddHours(-6):o}\",\"model\":\"claude-opus-5\",\"billing\":\"subscription\"}}",
+            $"{{\"ts\":\"{T0.AddMinutes(-1):o}\",\"model\":\"claude-opus-5\",\"billing\":\"subscription\"}}"
+        });
+        var t = new QuotaTracker(dir, 0, utcNow: T0);
+        // Only the in-window entry was retained at all: counting from a later
+        // "now" cannot resurrect the old ones.
+        Assert.Equal(1, t.CountInWindow("claude-opus-5", T0));
+        Assert.Equal(0, t.CountInWindow("claude-opus-5", T0.AddHours(6)));
+    }
+
+    // ---- C3: the soft filter must reach the router's exclusion set ----
+
+    [Fact]
+    public void ExhaustedIds_ListsModelsAtTheLimit()
+    {
+        var t = new QuotaTracker(TempDir(), 2);
+        string[] subs = ["claude-opus-5", "claude-haiku-4-5"];
+        t.Record("claude-opus-5", T0);
+        Assert.Empty(t.ExhaustedIds(subs, T0.AddMinutes(1)));
+        t.Record("claude-opus-5", T0.AddMinutes(1));
+        Assert.Equal(["claude-opus-5"], t.ExhaustedIds(subs, T0.AddMinutes(2)));
+    }
+
+    [Fact]
+    public void ExhaustedIds_EmptyWhenNoLimitConfigured()
+    {
+        var t = new QuotaTracker(TempDir(), 0);
+        for (var i = 0; i < 50; i++) t.Record("claude-opus-5", T0);
+        Assert.Empty(t.ExhaustedIds(["claude-opus-5"], T0.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void ExhaustedIds_ClearsWhenTheWindowRollsPast()
+    {
+        var t = new QuotaTracker(TempDir(), 1);
+        t.Record("claude-opus-5", T0);
+        Assert.Equal(["claude-opus-5"], t.ExhaustedIds(["claude-opus-5"], T0.AddMinutes(1)));
+        // 5h later the window has emptied and the model is eligible again
+        Assert.Empty(t.ExhaustedIds(["claude-opus-5"], T0.AddHours(5).AddMinutes(1)));
+    }
+
+    [Fact]
+    public async Task ConcurrentRecordAndRead_DoesNotThrow()
+    {
+        // Parallel tool calls record and read the same model's window at once.
+        var t = new QuotaTracker(TempDir(), 0);
+        await Task.WhenAll(Enumerable.Range(0, 8).Select(w => Task.Run(() =>
+        {
+            for (var i = 0; i < 2_000; i++)
+            {
+                t.Record("claude-opus-5", T0.AddSeconds(i));
+                _ = t.CountInWindow("claude-opus-5", T0.AddSeconds(i));
+                _ = t.QuarantinedIds(T0);
+            }
+        })));
+        Assert.Equal(16_000, t.CountInWindow("claude-opus-5", T0.AddSeconds(2_000)));
     }
 
     [Fact]

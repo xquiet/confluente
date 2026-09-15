@@ -1,6 +1,8 @@
 // SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Collections.Concurrent;
+
 namespace Confluente;
 
 /// <summary>
@@ -15,13 +17,21 @@ namespace Confluente;
 /// retrying each of its models in turn would just burn requests. A success
 /// resets the streak; the cooldown honors <c>Retry-After</c> when the upstream
 /// sent one. State is runtime-only and dies with the process.
+/// <para>
+/// Concurrency: several requests run at once, so the strike counter is a
+/// <see cref="ConcurrentDictionary{TKey,TValue}"/> and the bench is a
+/// <see cref="Quarantine"/>. Strikes are counted under a lock because
+/// "increment, and bench on the N-th" must be one atomic decision — two
+/// requests failing together would otherwise both read N-1 and neither bench.
+/// </para>
 /// </remarks>
 public sealed class FailureTracker
 {
     private readonly int _limit;
     private readonly int _quarantineSeconds;
-    private readonly Dictionary<string, int> _consecutive = new();
-    private readonly Dictionary<string, DateTime> _quarantineUntil = new();
+    private readonly object _strikeLock = new();
+    private readonly ConcurrentDictionary<string, int> _consecutive = new();
+    private readonly Quarantine _quarantine = new();
 
     /// <summary>
     /// Creates the tracker.
@@ -48,13 +58,17 @@ public sealed class FailureTracker
     public void RecordFailure(string provider, DateTime now, int? retryAfterSeconds = null)
     {
         if (_limit <= 0) return;
-        lock (_consecutive)
+        // "count this strike, and bench on the N-th" is one decision: without
+        // the lock two simultaneous failures both read N-1 and neither benches.
+        lock (_strikeLock)
         {
             var n = _consecutive.GetValueOrDefault(provider) + 1;
             if (n >= _limit)
             {
-                _consecutive.Remove(provider);
-                _quarantineUntil[provider] = now.AddSeconds(Math.Max(1, retryAfterSeconds ?? _quarantineSeconds));
+                _consecutive.TryRemove(provider, out _);
+                // A provider bench is always a real cooldown, even if the
+                // upstream sent Retry-After: 0.
+                _quarantine.Bench(provider, now, Math.Max(1, retryAfterSeconds ?? _quarantineSeconds));
             }
             else
             {
@@ -69,8 +83,7 @@ public sealed class FailureTracker
     public void RecordSuccess(string provider)
     {
         if (_limit <= 0) return;
-        lock (_consecutive)
-            _consecutive.Remove(provider);
+        _consecutive.TryRemove(provider, out _);
     }
 
     /// <summary>
@@ -86,26 +99,20 @@ public sealed class FailureTracker
     /// </summary>
     public void QuarantineProvider(string provider, DateTime now, int seconds)
     {
-        lock (_consecutive)
+        lock (_strikeLock)
         {
-            _consecutive.Remove(provider);
-            _quarantineUntil[provider] = now.AddSeconds(Math.Max(1, seconds));
+            _consecutive.TryRemove(provider, out _);
+            _quarantine.Bench(provider, now, Math.Max(1, seconds));
         }
     }
 
     /// <summary>True while <paramref name="provider"/> is benched.</summary>
     public bool IsQuarantined(string provider, DateTime now) =>
-        _quarantineUntil.TryGetValue(provider, out var until) && now < until;
+        _quarantine.IsBenched(provider, now);
 
     /// <summary>
     /// The currently quarantined provider names — merged with the per-model
     /// exclusion set before the router runs.
     /// </summary>
-    public HashSet<string> QuarantinedProviders(DateTime now)
-    {
-        var names = new HashSet<string>();
-        foreach (var (provider, until) in _quarantineUntil)
-            if (now < until) names.Add(provider);
-        return names;
-    }
+    public HashSet<string> QuarantinedProviders(DateTime now) => _quarantine.Benched(now);
 }
