@@ -201,7 +201,7 @@ The release version lives in `src/Confluente/Confluente.csproj` (`<Version>`)
 dotnet run --project src/Confluente -- --version   # → confluente 0.2.0
 ```
 
-Printed at startup and exposed by `/healthz` (`version` field).
+Printed at startup and by `--version`.
 
 ## Config
 

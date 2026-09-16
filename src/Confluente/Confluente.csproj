@@ -7,7 +7,7 @@
     <InvariantGlobalization>true</InvariantGlobalization>
     <RootNamespace>Confluente</RootNamespace>
     <!-- Single source of truth for the release version; reported by the
-         version CLI subcommand and GET /healthz. Tagged vX.Y.Z on master. -->
+         version CLI subcommand. Tagged vX.Y.Z on master. -->
     <Version>0.4.0</Version>
     <!-- Source-built distro SDKs resolve a distro RID for which no
          Microsoft.NETCore.App.Host.* pack exists; we run via `dotnet`, so the

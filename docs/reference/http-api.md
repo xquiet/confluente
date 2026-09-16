@@ -6,13 +6,17 @@ actually uses. Four endpoints.
 ## Authentication
 
 Credentials go in `Authorization: Bearer <token>` or `x-api-key: <token>`.
-What is accepted depends on `auth_mode`:
+Every mode requires the gateway token; the modes differ only in which header
+carries it. What is accepted depends on `auth_mode`:
 
 | Mode | Accepts |
 |---|---|
-| `static` | A bearer equal to `token:` in `gateway.yaml` |
-| `subscription` | Any OAuth bearer (`sk-ant-oat01-…`) |
-| `both` (default) | Either |
+| `static` | The bearer equals `token:` in `gateway.yaml` |
+| `subscription` | The bearer is an OAuth token (`sk-ant-oat01-…`) for the passthrough leg, **and** the gateway token arrives in `X-Confluente-Token` (sent by Claude Code via `ANTHROPIC_CUSTOM_HEADERS`) |
+| `both` (default) | Either arrangement |
+
+The `sk-ant-oat01-` prefix is published documentation, not a secret — it
+identifies a bearer as OAuth, it never authenticates one.
 
 A rejected request returns 401:
 
@@ -20,22 +24,22 @@ A rejected request returns 401:
 {"type":"error","error":{"type":"authentication_error","message":"invalid gateway token"}}
 ```
 
-Only `/v1/messages` authenticates. `/healthz`, `/v1/models` and
-`/v1/messages/count_tokens` are open — the bind is loopback, and none of them
-touches a provider.
+`/v1/messages`, `/v1/models` and `/v1/messages/count_tokens` all authenticate.
+`/healthz` is open — the wrappers probe it with no credential to detect a
+running gateway — and reports only `status`, no version.
 
 ---
 
 ## `GET /healthz`
 
-Liveness and version.
+Liveness only.
 
 ```sh
 curl -s http://127.0.0.1:8787/healthz
 ```
 
 ```json
-{"status": "ok", "version": "0.4.0"}
+{"status": "ok"}
 ```
 
 ---

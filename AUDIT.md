@@ -19,7 +19,7 @@ mitigates but does not eliminate — a local gateway is reachable by every proce
 | S2 | Gateway token compared non-constant-time | `Auth.cs:46` | Medium | **Fixed** (with S1) |
 | S3 | No `Host`-header validation → DNS rebinding | `Program.cs:49-51` | Medium | **Fixed** |
 | S6 | Default shipped token is a publicly known string | `config/gateway.yaml:2` | Low-Medium | **Fixed** (with S1) |
-| S4 | Unauthenticated endpoints (`count_tokens`, `models`, `healthz`) | `Program.cs:64,66,85` | Medium | open |
+| S4 | Unauthenticated endpoints (`count_tokens`, `models`, `healthz`) | `Program.cs:64,66,85` | Medium | **Fixed** |
 | S5 | Upstream error bodies relayed verbatim to the client | `Program.cs:283,293,299` | Medium | **Fixed** |
 | S7 | Ledger and key files written/read with no permission check | `Ledger.cs:43`, `Config.cs:338` | Low-Medium | open |
 | S8 | Unsalted SHA-256 of the OAuth bearer persisted to disk | `Ledger.cs:53`, `Program.cs:511` | Low | open |
@@ -99,13 +99,18 @@ else. A wildcard bind contributes nothing beyond loopback, so the guard cannot b
 live: `Host: evil.example` and `Host: 127.0.0.1.nip.io` get 421 on `/v1/messages`, `/healthz` and `/v1/models`
 *even with a valid token*, while `127.0.0.1` and `localhost` pass.
 
-### S4 — Unauthenticated endpoints · Medium
+### S4 — Unauthenticated endpoints · Medium · FIXED
 
 `/healthz`, `/v1/models` and `/v1/messages/count_tokens` run no `Auth.Check`. `/v1/models` discloses the complete
 model registry and therefore which providers the operator has configured; `count_tokens` parses arbitrary
 attacker-supplied JSON and runs `EstimateInputTokens` over it, giving an unauthenticated caller a CPU/allocation
 amplifier (see **P4**). Apply the same auth gate to `count_tokens` and `models`; leave `healthz` open but strip the
 version string, or gate it too.
+
+**Shipped.** `RequireAuth` now backs all three authenticated routes (`messages`, `models`, `count_tokens`), so they
+cannot drift in what they accept. `/v1/models` and `/v1/messages/count_tokens` return 401 without a valid credential;
+`healthz` stays open for the wrappers' liveness probe but reports only `{"status":"ok"}` — no version. Verified live:
+models and count_tokens are 401/200 gated, healthz is open and version-free, messages still 200 with a token.
 
 ### S5 — Upstream error bodies relayed to the client · Medium · FIXED
 

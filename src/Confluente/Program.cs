@@ -104,10 +104,18 @@ var failureTracker = new FailureTracker(cfg.Gateway.ProviderFailureLimit, cfg.Ga
 var subscriptionModelIds = cfg.Models.Where(m => m.Subscription).Select(m => m.Id).ToList();
 var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
 
-app.MapGet("/healthz", () => Results.Ok(new { status = "ok", version = AppVersion() }));
+// Liveness probe: open (the wrappers hit it with no auth to detect a running
+// gateway) but no version string — no reason to fingerprint the build to an
+// unauthenticated caller.
+app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 
-app.MapGet("/v1/models", () =>
+app.MapGet("/v1/models", (HttpContext ctx) =>
 {
+    var authReason = RequireAuth(ctx, cfg);
+    if (authReason != null)
+        return Results.Json(ErrorEnvelope("authentication_error", authReason),
+            statusCode: (int)HttpStatusCode.Unauthorized);
+
     // context_window from the registry lets discovery-aware clients (Claude
     // Code with CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1) plan
     // auto-compact against the real window instead of assuming 200k.
@@ -127,6 +135,13 @@ app.MapGet("/v1/models", () =>
 
 app.MapPost("/v1/messages/count_tokens", async (HttpContext ctx) =>
 {
+    var authReason = RequireAuth(ctx, cfg);
+    if (authReason != null)
+    {
+        ctx.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
+        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("authentication_error", authReason), ctx.RequestAborted);
+        return;
+    }
     AnthropicRequest? req = null;
     try { req = await ctx.Request.ReadFromJsonAsync<AnthropicRequest>(Json.Snake, ctx.RequestAborted); }
     catch (JsonException) { }
@@ -137,17 +152,11 @@ app.MapPost("/v1/messages/count_tokens", async (HttpContext ctx) =>
 app.MapPost("/v1/messages", async (HttpContext ctx) =>
 {
     var ct = ctx.RequestAborted;
-    var clientBearer = ReadAuth(ctx);
-    if (!Auth.Check(cfg.Gateway.AuthMode, cfg.Gateway.Token, clientBearer, ReadTokenHeader(ctx)))
+    var authReason = RequireAuth(ctx, cfg);
+    if (authReason != null)
     {
         ctx.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
-        var reason = cfg.Gateway.AuthMode switch
-        {
-            "static" => "invalid gateway token",
-            "subscription" => $"subscription mode needs an OAuth bearer plus the gateway token in {Auth.TokenHeader}",
-            _ => $"invalid gateway token (bearer, or {Auth.TokenHeader} alongside an OAuth bearer)"
-        };
-        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("authentication_error", reason), ct);
+        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("authentication_error", authReason), ct);
         return;
     }
     var nativeHeaders = new NativeRequestHeaders(
@@ -284,7 +293,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         return;
     }
 
-        var (apiKey, keySource, oauthPassthrough) = ResolveUpstreamKey(provider, modelDef, configDir, clientBearer);
+        var (apiKey, keySource, oauthPassthrough) = ResolveUpstreamKey(provider, modelDef, configDir, ReadAuth(ctx));
         if (apiKey.Length == 0)
         {
             ctx.Response.StatusCode = 529;
@@ -543,6 +552,21 @@ static string ReadAuth(HttpContext ctx)
 // ANTHROPIC_CUSTOM_HEADERS. Never logged — same invariant as the bearer.
 static string ReadTokenHeader(HttpContext ctx) =>
     ctx.Request.Headers[Auth.TokenHeader].ToString();
+
+// Null when the request is authorized; otherwise the auth-failure reason the
+// caller writes into a 401 envelope. Every authenticated route shares this, so
+// the endpoints cannot drift in what they accept.
+static string? RequireAuth(HttpContext ctx, AppConfig cfg)
+{
+    if (Auth.Check(cfg.Gateway.AuthMode, cfg.Gateway.Token, ReadAuth(ctx), ReadTokenHeader(ctx)))
+        return null;
+    return cfg.Gateway.AuthMode switch
+    {
+        "static" => "invalid gateway token",
+        "subscription" => $"subscription mode needs an OAuth bearer plus the gateway token in {Auth.TokenHeader}",
+        _ => $"invalid gateway token (bearer, or {Auth.TokenHeader} alongside an OAuth bearer)"
+    };
+}
 
 // Upstream key selection: passthrough providers forward the client's OAuth
 // bearer (subscription billing); when the client sent none (static-token
