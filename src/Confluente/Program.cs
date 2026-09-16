@@ -254,20 +254,27 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             await ctx.Response.WriteAsync(
                 Translator.ComposeCompletionJson(new ChatMessageOut(text, null, "stop", routed.EstPromptTokens, dryOutputTokens), modelId, routed.EstPromptTokens), ct);
         }
-        ledger.Append(new
+        ledger.Append(new LedgerEntry
         {
-            ts = DateTime.UtcNow.ToString("o"),
-            model = modelId,
-            provider = modelDef.Provider,
-            reason = "dry-run:" + routed.Reason,
-            classifier = routed.Classifier,
-            billing = routed.Billing,
-            input_tokens = routed.EstPromptTokens,
-            output_tokens = dryOutputTokens,
-            cost_est = routed.Cost,
-            price_tier = routed.PriceTier,
-            failovers = failovers,
-            latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
+            Ts = DateTime.UtcNow.ToString("o"),
+            Model = modelId,
+            Provider = modelDef.Provider,
+            Reason = "dry-run:" + routed.Reason,
+            Classifier = routed.Classifier,
+            Billing = routed.Billing,
+            // No upstream was called: no key was resolved, and the token
+            // counts are the local estimate plus a synthetic output count, so
+            // there is no actual cost to report.
+            Auth = null,
+            AuthFp = null,
+            InputTokens = routed.EstPromptTokens,
+            OutputTokens = dryOutputTokens,
+            TokensEstimated = true,
+            CostEst = routed.Cost,
+            CostActual = null,
+            PriceTier = routed.PriceTier,
+            Failovers = failovers,
+            LatencyMs = (int)(DateTime.UtcNow - started).TotalMilliseconds
         });
         // Count it like the real path does: the ledger line says
         // billing: subscription, and the startup replay believes it, so
@@ -571,8 +578,44 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
     NativeQuota? upQuota = null;
 
     var inputTokens = routed.EstPromptTokens;
-    var outputTokens = 0;
+    // Null until an upstream reports one: a provider that sends no usage must
+    // not be recorded as having generated zero tokens, which the ledger cannot
+    // distinguish from a real zero.
+    int? upstreamOutputTokens = null;
+    // Set when the upstream reports its own prompt count, so the ledger can
+    // say whether input_tokens is measured or the chars/4 heuristic.
+    var inputMeasured = false;
     var finishReason = "";
+
+    // Both exit paths (classifier and relay) write the same row, so it is
+    // built in one place: cost_actual prices the tokens that actually moved,
+    // at the tier the routing decision used, and stays null when the upstream
+    // reported no usage at all — rather than claiming a free request.
+    LedgerEntry Row(bool classifier) => new()
+    {
+        Ts = DateTime.UtcNow.ToString("o"),
+        Model = modelId,
+        Provider = modelDef.Provider,
+        Reason = routed.Reason,
+        Classifier = classifier,
+        Billing = routed.Billing,
+        Auth = auth,
+        AuthFp = authFp,
+        InputTokens = inputTokens,
+        OutputTokens = upstreamOutputTokens,
+        TokensEstimated = !inputMeasured,
+        CostEst = routed.Cost,
+        CostActual = routed.Billing == "subscription" ? 0.0
+            : upstreamOutputTokens is int got
+                ? Pricing.Cost(routed.RateCostIn, routed.RateCostOut, inputTokens, got)
+                : null,
+        PriceTier = routed.PriceTier,
+        Failovers = failovers,
+        Unified5hUtilization = upQuota?.Unified5h,
+        Unified7dUtilization = upQuota?.Unified7d,
+        UnifiedOverageStatus = upQuota?.OverageStatus,
+        LatencyMs = (int)(DateTime.UtcNow - started).TotalMilliseconds
+    };
     if (isClassifier)
     {
         // Classifier request (query_source: auto_mode) — unified path for
@@ -599,16 +642,16 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
                     }
                     return Task.CompletedTask;
                 }, ct);
-                inputTokens = upIn ?? inputTokens;
-                outputTokens = upOut ?? 0;
+                if (upIn is int i) { inputTokens = i; inputMeasured = true; }
+                upstreamOutputTokens = upOut;
                 finishReason = upStop ?? "";
                 upQuota = quota;
             }
             else
             {
                 var (json, stop, upIn, upOut, quota) = await native.CompleteAsync(req, modelId, ct);
-                inputTokens = upIn ?? inputTokens;
-                outputTokens = upOut ?? 0;
+                if (upIn is int i) { inputTokens = i; inputMeasured = true; }
+                upstreamOutputTokens = upOut;
                 finishReason = stop ?? "";
                 upQuota = quota;
                 acc.Append(Translator.ExtractCompletionText(json));
@@ -622,7 +665,8 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
             {
                 await client.StreamChatAsync(chat, chunk =>
                 {
-                    if (chunk.CompletionTokens is int c2) outputTokens = c2;
+                    if (chunk.PromptTokens is int p2) { inputTokens = p2; inputMeasured = true; }
+                    if (chunk.CompletionTokens is int c2) upstreamOutputTokens = c2;
                     if (chunk.FinishReason is string fr) finishReason = fr;
                     if (chunk.TextDelta is { Length: > 0 } t) acc.Append(t);
                     return Task.CompletedTask;
@@ -631,14 +675,17 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
             else
             {
                 var completion = await client.CompleteAsync(chat, ct);
-                outputTokens = completion.CompletionTokens ?? 0;
+                if (completion.PromptTokens is int p2) { inputTokens = p2; inputMeasured = true; }
+                upstreamOutputTokens = completion.CompletionTokens;
                 finishReason = completion.FinishReason ?? "";
                 if (completion.Content is { Length: > 0 } c) acc.Append(c);
             }
         }
 
         var verdict = ClassifierGuard.CleanVerdict(acc.ToString(), req);
-        var replyOutputTokens = Math.Max(1, outputTokens);
+        // The gateway re-emits its own single-tag verdict, so the client is
+        // told at least one token regardless of what the backend counted.
+        var replyOutputTokens = Math.Max(1, upstreamOutputTokens ?? 0);
         if (req.Stream == true)
         {
             ctx.Response.StatusCode = (int)HttpStatusCode.OK;
@@ -661,26 +708,8 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
                 modelId, inputTokens), ct);
         }
 
-        ledger.Append(new
-        {
-            ts = DateTime.UtcNow.ToString("o"),
-            model = modelId,
-            provider = modelDef.Provider,
-            reason = routed.Reason,
-            classifier = true,
-            billing = routed.Billing,
-            auth = auth,
-            auth_fp = authFp,
-            input_tokens = inputTokens,
-            output_tokens = outputTokens,
-            cost_est = routed.Cost,
-            price_tier = routed.PriceTier,
-            failovers = failovers,
-            unified_5h_utilization = upQuota?.Unified5h,
-            unified_7d_utilization = upQuota?.Unified7d,
-            unified_overage_status = upQuota?.OverageStatus,
-            latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
-        });
+        ledger.Append(Row(classifier: true));
+        if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
         return;
     }
 
@@ -697,8 +726,8 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
             ctx.Response.Headers.CacheControl = "no-cache";
             var sse = new SseWriter(ctx.Response.Body);
             var (upIn, upOut, upStop, quota) = await native.StreamAsync(req, modelId, (n, d) => sse.EventAsync(n, d, ct), ct);
-            inputTokens = upIn ?? inputTokens;
-            outputTokens = upOut ?? 0;
+            if (upIn is int i) { inputTokens = i; inputMeasured = true; }
+            upstreamOutputTokens = upOut;
             finishReason = upStop ?? "";
             upQuota = quota;
             await sse.DisposeAsync();
@@ -706,8 +735,8 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         else
         {
             var (json, stop, upIn, upOut, quota) = await native.CompleteAsync(req, modelId, ct);
-            inputTokens = upIn ?? inputTokens;
-            outputTokens = upOut ?? 0;
+            if (upIn is int i) { inputTokens = i; inputMeasured = true; }
+            upstreamOutputTokens = upOut;
             finishReason = stop ?? "";
             upQuota = quota;
             ctx.Response.ContentType = "application/json";
@@ -727,6 +756,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
             var sse = new SseWriter(ctx.Response.Body);
             var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
             var streamStarted = false;
+            var wireInputTokens = inputTokens;   // what message_start already committed to the client
             await client.StreamChatAsync(chat, async chunk =>
             {
                 if (!streamStarted)
@@ -734,10 +764,16 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
                     ctx.Response.StatusCode = (int)HttpStatusCode.OK;
                     ctx.Response.ContentType = "text/event-stream";
                     ctx.Response.Headers.CacheControl = "no-cache";
-                    await relay.StartAsync(inputTokens, ct);
+                    await relay.StartAsync(wireInputTokens, ct);
                     streamStarted = true;
                 }
-                if (chunk.CompletionTokens is int c2) outputTokens = c2;
+                // The provider's usage chunk (stream_options.include_usage)
+                // typically arrives last, well after message_start already
+                // told the client the estimate — too late to change what is
+                // on the wire, but not too late for the ledger, which is
+                // written once after the stream ends.
+                if (chunk.PromptTokens is int p2) { inputTokens = p2; inputMeasured = true; }
+                if (chunk.CompletionTokens is int c2) upstreamOutputTokens = c2;
                 if (chunk.FinishReason is string fr) finishReason = fr;
                 await relay.ChunkAsync(chunk, ct);
             }, ct);
@@ -748,40 +784,25 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
                 ctx.Response.StatusCode = (int)HttpStatusCode.OK;
                 ctx.Response.ContentType = "text/event-stream";
                 ctx.Response.Headers.CacheControl = "no-cache";
-                await relay.StartAsync(inputTokens, ct);
+                await relay.StartAsync(wireInputTokens, ct);
             }
-            await relay.FinishAsync(finishReason, outputTokens, ct);
+            await relay.FinishAsync(finishReason, upstreamOutputTokens ?? 0, ct);
             await sse.DisposeAsync();
         }
         else
         {
             var completion = await client.CompleteAsync(chat, ct);
-            outputTokens = completion.CompletionTokens ?? 0;
+            // Non-streaming: nothing has gone to the client yet, so the real
+            // prompt count (when the provider reports one) replaces the
+            // estimate in both the response usage block and the ledger.
+            if (completion.PromptTokens is int p2) { inputTokens = p2; inputMeasured = true; }
+            upstreamOutputTokens = completion.CompletionTokens;
             finishReason = completion.FinishReason ?? "";
             ctx.Response.ContentType = "application/json";
             await ctx.Response.WriteAsync(Translator.ComposeCompletionJson(completion, modelId, inputTokens), ct);
         }
     }
-    ledger.Append(new
-    {
-        ts = DateTime.UtcNow.ToString("o"),
-        model = modelId,
-        provider = modelDef.Provider,
-        reason = routed.Reason,
-        classifier = routed.Classifier,
-        billing = routed.Billing,
-        auth = auth,
-        auth_fp = authFp,
-        input_tokens = inputTokens,
-        output_tokens = outputTokens,
-        cost_est = routed.Cost,
-        price_tier = routed.PriceTier,
-        failovers = failovers,
-        unified_5h_utilization = upQuota?.Unified5h,
-        unified_7d_utilization = upQuota?.Unified7d,
-        unified_overage_status = upQuota?.OverageStatus,
-        latency_ms = (int)(DateTime.UtcNow - started).TotalMilliseconds
-    });
+    ledger.Append(Row(routed.Classifier));
     if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
 }
 

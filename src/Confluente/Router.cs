@@ -43,6 +43,18 @@ public sealed class RouteResult
     public string PriceTier { get; init; } = "flat";
 
     /// <summary>
+    /// Input rate ($/MTok) at <see cref="PriceTier"/> — the pay-as-you-go rate
+    /// even when <see cref="Billing"/> is <c>subscription</c>, so the ledger
+    /// can price the request's real token counts once they are known
+    /// (<see cref="Pricing.Cost"/>) without re-consulting the price store at a
+    /// possibly different clock reading.
+    /// </summary>
+    public double RateCostIn { get; init; }
+
+    /// <summary>Output rate ($/MTok) at <see cref="PriceTier"/>. See <see cref="RateCostIn"/>.</summary>
+    public double RateCostOut { get; init; }
+
+    /// <summary>
     /// True when this is a Claude Code permission-classifier request
     /// (<c>query_source: auto_mode</c>), which takes the buffered-verdict path.
     /// </summary>
@@ -252,8 +264,8 @@ public static class Router
                 var q = m.Quality > 0.01 ? m.Quality : 0.01;
                 var cost = subBilled ? 0.0
                     : rate.CostIn == double.MaxValue ? double.MaxValue
-                    : rate.CostIn * estPromptTokens / 1_000_000 + rate.CostOut * req.MaxTokens / 1_000_000;
-                return (Model: m, Billed: subBilled, Tier: rate.Tier,
+                    : Pricing.Cost(rate.CostIn, rate.CostOut, estPromptTokens, req.MaxTokens);
+                return (Model: m, Billed: subBilled, Tier: rate.Tier, RateIn: rate.CostIn, RateOut: rate.CostOut,
                     Real: cost, Score: cost == double.MaxValue ? double.MaxValue : cost / q);
             })
             .OrderBy(x => x.Score)
@@ -272,6 +284,8 @@ public static class Router
             Cost = best.Real,
             EstPromptTokens = estPromptTokens,
             PriceTier = best.Tier,
+            RateCostIn = best.RateIn == double.MaxValue ? 0 : best.RateIn,
+            RateCostOut = best.RateOut == double.MaxValue ? 0 : best.RateOut,
             Classifier = classifier,
             Billing = best.Billed ? "subscription" : "usage"
         };
@@ -285,7 +299,7 @@ public static class Router
         var rate = prices.Entries.TryGetValue(m.Id, out var e)
             ? e.RateAt(now)
             : (CostIn: 0.0, CostOut: 0.0, Tier: "flat");
-        var cost = subBilled ? 0.0 : rate.CostIn * estPromptTokens / 1_000_000 + rate.CostOut * req.MaxTokens / 1_000_000;
+        var cost = subBilled ? 0.0 : Pricing.Cost(rate.CostIn, rate.CostOut, estPromptTokens, req.MaxTokens);
         return new RouteResult
         {
             Model = m,
@@ -294,6 +308,8 @@ public static class Router
             Cost = cost,
             EstPromptTokens = estPromptTokens,
             PriceTier = rate.Tier,
+            RateCostIn = rate.CostIn,
+            RateCostOut = rate.CostOut,
             Classifier = classifier,
             Billing = subBilled ? "subscription" : "usage"
         };

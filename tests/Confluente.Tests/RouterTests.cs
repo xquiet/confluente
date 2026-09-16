@@ -350,4 +350,67 @@ public class RouterTests
         Assert.Equal("glm-5.2", r!.Model.Id);
         Assert.Equal("forced-failover", r.Reason);
     }
+
+    // ---- D1: the route carries the rates so the ledger can price real usage ----
+
+    [Fact]
+    public void RouteCarriesTheRatesItPricedWith()
+    {
+        var cfg = Config();
+        var r = Router.Route(Req(), cfg, Prices(cfg), null, 1000, out _);
+        Assert.NotNull(r);
+        Assert.Equal("deepseek-chat", r!.Model.Id);
+        Assert.Equal(0.28, r.RateCostIn);
+        Assert.Equal(0.42, r.RateCostOut);
+        // and Cost is those rates applied to the estimate (prompt + max_tokens)
+        Assert.Equal(Pricing.Cost(0.28, 0.42, 1000, 64), r.Cost, 12);
+    }
+
+    [Fact]
+    public void ForcedRouteAlsoCarriesRates()
+    {
+        var cfg = Config();
+        var r = Router.Route(Req(model: "kimi-k2.5"), cfg, Prices(cfg), null, 1000, out _);
+        Assert.NotNull(r);
+        Assert.Equal("forced", r!.Reason);
+        Assert.Equal(0.60, r.RateCostIn);
+        Assert.Equal(2.50, r.RateCostOut);
+    }
+
+    [Fact]
+    public void RatesFollowThePeakOffPeakTier()
+    {
+        // cost_actual must price at the same tier the routing decision used,
+        // so the rates travel with the route rather than being re-read later
+        // at a possibly different clock reading.
+        var cfg = new AppConfig
+        {
+            Models = new List<ModelDef>
+            {
+                new()
+                {
+                    Id = "ds", Provider = "deepseek", Context = 1000000,
+                    Prices = new PriceDef
+                    {
+                        CostIn = 0.44, CostOut = 1.32, OffPeakIn = 0.22, OffPeakOut = 0.66,
+                        PeakWindowsUtc = new() { new PeakWindowDef { Start = 1, End = 4 } }
+                    }
+                }
+            },
+            Providers = new() { ["deepseek"] = new ProviderDef { ApiBase = "https://api.deepseek.com", KeyEnv = "DEEPSEEK_API_KEY" } }
+        };
+        var prices = Prices(cfg);
+
+        var peak = Router.Route(Req(), cfg, prices, null, 1000, out _, new DateTime(2026, 8, 24, 2, 30, 0, DateTimeKind.Utc));
+        Assert.NotNull(peak);
+        Assert.Equal("peak", peak!.PriceTier);
+        Assert.Equal(0.44, peak.RateCostIn);
+        Assert.Equal(1.32, peak.RateCostOut);
+
+        var off = Router.Route(Req(), cfg, prices, null, 1000, out _, new DateTime(2026, 8, 26, 12, 0, 0, DateTimeKind.Utc));
+        Assert.NotNull(off);
+        Assert.Equal("off-peak", off!.PriceTier);
+        Assert.Equal(0.22, off.RateCostIn);
+        Assert.Equal(0.66, off.RateCostOut);
+    }
 }
