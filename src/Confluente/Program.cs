@@ -340,7 +340,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             var (sStatus, sType) = MapUpstream(ex.Status);
             var errSse = new SseWriter(ctx.Response.Body);
             await errSse.EventAsync("error", JsonSerializer.Serialize(ErrorEnvelope(sType,
-                $"upstream {modelDef.Provider} {(int)ex.Status}: {Truncate(ex.Body, 300)}"), Json.Snake), CancellationToken.None);
+                UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body)), Json.Snake), CancellationToken.None);
             await errSse.DisposeAsync();
             return;
         }
@@ -350,13 +350,13 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             if (!ctx.Response.HasStarted)
             {
                 ctx.Response.StatusCode = status;
-                await ctx.Response.WriteAsJsonAsync(ErrorEnvelope(errorType, $"upstream {modelDef.Provider}: {Truncate(ex.Body, 300)}"), ct);
+                await ctx.Response.WriteAsJsonAsync(ErrorEnvelope(errorType, UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body)), ct);
             }
             else
             {
                 var sse = new SseWriter(ctx.Response.Body);
                 await sse.EventAsync("error", JsonSerializer.Serialize(ErrorEnvelope(errorType,
-                    $"upstream {modelDef.Provider} {(int)ex.Status}: {Truncate(ex.Body, 300)}"), Json.Snake), CancellationToken.None);
+                    UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body)), Json.Snake), CancellationToken.None);
                 await sse.DisposeAsync();
             }
             return;
@@ -821,3 +821,19 @@ static (int Status, string Type) MapUpstream(HttpStatusCode status) => status sw
 };
 
 static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "…";
+
+// The upstream error body is never relayed to the client: it is not under the
+// gateway's control and can echo request fragments or key material. The client
+// gets a fixed, provider-tagged message; the body is logged locally, scrubbed
+// of token-shaped substrings and length-capped, so an operator can still
+// diagnose the failure without a key reaching a log.
+static string UpstreamClientMessage(HttpStatusCode status, string provider, string body)
+{
+    Console.Error.WriteLine($"[confluente] upstream {provider} {(int)status}: {Scrub(body)}");
+    return $"upstream {provider} returned {(int)status}";
+}
+
+// Replaces token-shaped substrings (sk-…, which covers Anthropic's OAuth
+// bearer and API-key prefixes and the OpenAI-style keys the other providers
+// use) so a provider error that echoes a credential never reaches a log.
+static string Scrub(string s) => Truncate(SecretScrub.Scrub(s), 500);

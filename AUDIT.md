@@ -20,7 +20,7 @@ mitigates but does not eliminate — a local gateway is reachable by every proce
 | S3 | No `Host`-header validation → DNS rebinding | `Program.cs:49-51` | Medium | **Fixed** |
 | S6 | Default shipped token is a publicly known string | `config/gateway.yaml:2` | Low-Medium | **Fixed** (with S1) |
 | S4 | Unauthenticated endpoints (`count_tokens`, `models`, `healthz`) | `Program.cs:64,66,85` | Medium | open |
-| S5 | Upstream error bodies relayed verbatim to the client | `Program.cs:283,293,299` | Medium | open |
+| S5 | Upstream error bodies relayed verbatim to the client | `Program.cs:283,293,299` | Medium | **Fixed** |
 | S7 | Ledger and key files written/read with no permission check | `Ledger.cs:43`, `Config.cs:338` | Low-Medium | open |
 | S8 | Unsalted SHA-256 of the OAuth bearer persisted to disk | `Ledger.cs:53`, `Program.cs:511` | Low | open |
 | S9 | No request rate limiting or concurrency cap | `Program.cs:94` | Low | open |
@@ -107,13 +107,18 @@ attacker-supplied JSON and runs `EstimateInputTokens` over it, giving an unauthe
 amplifier (see **P4**). Apply the same auth gate to `count_tokens` and `models`; leave `healthz` open but strip the
 version string, or gate it too.
 
-### S5 — Upstream error bodies relayed to the client · Medium
+### S5 — Upstream error bodies relayed to the client · Medium · FIXED
 
 Four sites do `Truncate(ex.Body, 300)` into the client-facing error envelope. Provider error bodies are not under the
 gateway's control and routinely echo request fragments; some echo header prefixes. The gateway's stated invariant is
 that key material never reaches a log or a client — this path does not enforce it. Emit a fixed, provider-tagged
 message to the client (`upstream deepseek returned 400`), log the body locally, and scrub any `sk-` token-shaped
 substring before either.
+
+**Shipped.** All three `ex.Body` relay sites now emit a fixed `upstream {provider} returned {status}` to the client,
+and log the body to stderr through `SecretScrub.Scrub` (replaces every `sk-…` token with `sk-«redacted»`, covers the
+Anthropic OAuth/API-key/refresh-token prefixes and the OpenAI-style keys) then length-capped to 500. `SecretScrub` is
+unit-tested. The client sees status plus provider, never a byte of the upstream body.
 
 ### S6 — Shipped default token · Low-Medium · FIXED
 
