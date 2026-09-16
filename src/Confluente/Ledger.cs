@@ -219,9 +219,14 @@ public sealed class Ledger
 
         var dated = Path.Combine(_dir, DatedPrefix + day + Extension);
         if (File.Exists(dated))
+        {
             // A dated file for that day already exists (e.g. a manual rotation
-            // earlier): append rather than clobber.
+            // earlier): append rather than clobber. The current file must be
+            // removed after its content is moved, or every line would live in
+            // both files and the quota replay would double-count it.
             File.AppendAllText(dated, File.ReadAllText(current));
+            File.Delete(current);
+        }
         else
             File.Move(current, dated);
         Prune();
