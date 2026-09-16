@@ -267,66 +267,12 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         var modelId = modelDef.Id;
         var provider = routed.Provider;
 
-    // Dry-run: routing decision + ledger entry, no backend call, no key needed.
-    if (cfg.Gateway.DryRun)
-    {
-        // Classifier requests must carry exactly one parseable verdict tag
-        // matching the stop_sequences selector — the client fails closed on
-        // anything else.
-        var text = routed.Classifier
-            ? (req.StopSequences?.Contains("</severity>") == true
-                ? $"dry-run classifier: allow ({modelId}) — <severity>10</severity>"
-                : $"dry-run classifier: allow ({modelId}) — <block>no</block>")
-            : $"dry-run: routed to {modelId} ({modelDef.Provider}) — reason {routed.Reason}, " +
-              $"est ${routed.Cost:F6} ({routed.EstPromptTokens} prompt tokens)";
-        var dryOutputTokens = 1;
-        if (req.Stream == true)
+        // Dry-run: routing decision + ledger entry, no backend call, no key needed.
+        if (cfg.Gateway.DryRun)
         {
-            ctx.Response.StatusCode = (int)HttpStatusCode.OK;
-            ctx.Response.ContentType = "text/event-stream";
-            ctx.Response.Headers.CacheControl = "no-cache";
-            var sse = new SseWriter(ctx.Response.Body);
-            var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
-            await relay.StartAsync(routed.EstPromptTokens, ct);
-            await relay.ChunkAsync(new StreamChunk(text, new(), "stop", null, null), ct);
-            await relay.FinishAsync("stop", dryOutputTokens, ct);
-            await sse.DisposeAsync();
+            await WriteDryRun(ctx, ct, req, routed, modelId, modelDef, failovers, started, ledger, quotaTracker);
+            return;
         }
-        else
-        {
-            ctx.Response.ContentType = "application/json";
-            await ctx.Response.WriteAsync(
-                Translator.ComposeCompletionJson(new ChatMessageOut(text, null, "stop", routed.EstPromptTokens, dryOutputTokens), modelId, routed.EstPromptTokens), ct);
-        }
-        ledger.Append(new LedgerEntry
-        {
-            Ts = DateTime.UtcNow.ToString("o"),
-            Model = modelId,
-            Provider = modelDef.Provider,
-            Reason = "dry-run:" + routed.Reason,
-            Classifier = routed.Classifier,
-            Billing = routed.Billing,
-            // No upstream was called: no key was resolved, and the token
-            // counts are the local estimate plus a synthetic output count, so
-            // there is no actual cost to report.
-            Auth = null,
-            AuthFp = null,
-            InputTokens = routed.EstPromptTokens,
-            OutputTokens = dryOutputTokens,
-            TokensEstimated = true,
-            CostEst = routed.Cost,
-            CostActual = null,
-            PriceTier = routed.PriceTier,
-            Failovers = failovers,
-            LatencyMs = (int)(DateTime.UtcNow - started).TotalMilliseconds
-        });
-        // Count it like the real path does: the ledger line says
-        // billing: subscription, and the startup replay believes it, so
-        // skipping this would leave the live counter disagreeing with the
-        // file it is rebuilt from.
-        if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
-        return;
-    }
 
         var (apiKey, keySource, oauthPassthrough) = ResolveUpstreamKey(provider, modelDef, configDir, ReadAuth(ctx));
         if (apiKey.Length == 0)
@@ -382,27 +328,13 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
             failovers.Add(modelId);
             var (sStatus, sType) = MapUpstream(ex.Status);
-            var errSse = new SseWriter(ctx.Response.Body);
-            await errSse.EventAsync("error", JsonSerializer.Serialize(ErrorEnvelope(sType,
-                UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body)), Json.Snake), CancellationToken.None);
-            await errSse.DisposeAsync();
+            await WriteError(ctx, ct, sStatus, sType, UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body));
             return;
         }
         catch (UpstreamException ex)
         {
             var (status, errorType) = MapUpstream(ex.Status);
-            if (!ctx.Response.HasStarted)
-            {
-                ctx.Response.StatusCode = status;
-                await ctx.Response.WriteAsJsonAsync(ErrorEnvelope(errorType, UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body)), ct);
-            }
-            else
-            {
-                var sse = new SseWriter(ctx.Response.Body);
-                await sse.EventAsync("error", JsonSerializer.Serialize(ErrorEnvelope(errorType,
-                    UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body)), Json.Snake), CancellationToken.None);
-                await sse.DisposeAsync();
-            }
+            await WriteError(ctx, ct, status, errorType, UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body));
             return;
         }
         catch (HttpRequestException ex) when (canFailOver && !ctx.Response.HasStarted)
@@ -420,19 +352,8 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             // Already streaming, or the failover attempt also failed to
             // connect: surface a 529 (or an SSE error event) — the client
             // retries 529s.
-            if (!ctx.Response.HasStarted)
-            {
-                ctx.Response.StatusCode = 529;
-                await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("overloaded_error",
-                    $"upstream {modelDef.Provider} unreachable: {Truncate(ex.InnerException?.Message ?? ex.Message, 200)}"), ct);
-            }
-            else
-            {
-                var sse = new SseWriter(ctx.Response.Body);
-                await sse.EventAsync("error", JsonSerializer.Serialize(ErrorEnvelope("overloaded_error",
-                    $"upstream {modelDef.Provider} unreachable: {Truncate(ex.InnerException?.Message ?? ex.Message, 200)}"), Json.Snake), CancellationToken.None);
-                await sse.DisposeAsync();
-            }
+            await WriteError(ctx, ct, 529, "overloaded_error",
+                $"upstream {modelDef.Provider} unreachable: {Truncate(ex.InnerException?.Message ?? ex.Message, 200)}");
             return;
         }
         catch (IOException ex) when (canFailOver && !ctx.Response.HasStarted)
@@ -615,6 +536,86 @@ static void WarnLooseKeyFile(string keyFile, string configDir)
         | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
     if ((File.GetUnixFileMode(path) & groupOrOther) != 0)
         Console.Error.WriteLine($"[confluente] warning: secret file '{keyFile}' is group/other accessible — run: chmod 600 {path}");
+}
+
+// Writes an error to the client: a JSON envelope before the response has
+// started, an SSE error event once it is streaming. The SSE write uses
+// CancellationToken.None — the stream is already open, and the client may be
+// the thing that cancelled.
+static async Task WriteError(HttpContext ctx, CancellationToken ct, int statusCode, string errorType, string message)
+{
+    if (!ctx.Response.HasStarted)
+    {
+        ctx.Response.StatusCode = statusCode;
+        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope(errorType, message), ct);
+    }
+    else
+    {
+        var sse = new SseWriter(ctx.Response.Body);
+        await sse.EventAsync("error", JsonSerializer.Serialize(ErrorEnvelope(errorType, message), Json.Snake), CancellationToken.None);
+        await sse.DisposeAsync();
+    }
+}
+
+// Dry-run: no upstream call — answer with the routing decision and write a
+// ledger entry, so the operator can see where a request would go and what it
+// would cost without spending anything. A classifier dry-run still emits one
+// parseable verdict tag, matching the stop_sequences selector.
+static async Task WriteDryRun(HttpContext ctx, CancellationToken ct, AnthropicRequest req, RouteResult routed,
+    string modelId, ModelDef modelDef, List<string> failovers, DateTime started, Ledger ledger, QuotaTracker quotaTracker)
+{
+    var text = routed.Classifier
+        ? (req.StopSequences?.Contains("</severity>") == true
+            ? $"dry-run classifier: allow ({modelId}) — <severity>10</severity>"
+            : $"dry-run classifier: allow ({modelId}) — <block>no</block>")
+        : $"dry-run: routed to {modelId} ({modelDef.Provider}) — reason {routed.Reason}, " +
+          $"est ${routed.Cost:F6} ({routed.EstPromptTokens} prompt tokens)";
+    var dryOutputTokens = 1;
+    if (req.Stream == true)
+    {
+        ctx.Response.StatusCode = (int)HttpStatusCode.OK;
+        ctx.Response.ContentType = "text/event-stream";
+        ctx.Response.Headers.CacheControl = "no-cache";
+        var sse = new SseWriter(ctx.Response.Body);
+        var relay = new StreamRelay(modelId, (name, json, c) => sse.EventAsync(name, json, c));
+        await relay.StartAsync(routed.EstPromptTokens, ct);
+        await relay.ChunkAsync(new StreamChunk(text, new(), "stop", null, null), ct);
+        await relay.FinishAsync("stop", dryOutputTokens, ct);
+        await sse.DisposeAsync();
+    }
+    else
+    {
+        ctx.Response.ContentType = "application/json";
+        await ctx.Response.WriteAsync(
+            Translator.ComposeCompletionJson(new ChatMessageOut(text, null, "stop", routed.EstPromptTokens, dryOutputTokens), modelId, routed.EstPromptTokens), ct);
+    }
+    ledger.Append(new LedgerEntry
+    {
+        Ts = DateTime.UtcNow.ToString("o"),
+        Model = modelId,
+        Provider = modelDef.Provider,
+        Reason = "dry-run:" + routed.Reason,
+        Classifier = routed.Classifier,
+        Billing = routed.Billing,
+        // No upstream was called: no key was resolved, and the token counts
+        // are the local estimate plus a synthetic output count, so there is no
+        // actual cost to report.
+        Auth = null,
+        AuthFp = null,
+        InputTokens = routed.EstPromptTokens,
+        OutputTokens = dryOutputTokens,
+        TokensEstimated = true,
+        CostEst = routed.Cost,
+        CostActual = null,
+        PriceTier = routed.PriceTier,
+        Failovers = failovers,
+        LatencyMs = (int)(DateTime.UtcNow - started).TotalMilliseconds
+    });
+    // Count it like the real path does: the ledger line says
+    // billing: subscription, and the startup replay believes it, so skipping
+    // this would leave the live counter disagreeing with the file it is
+    // rebuilt from.
+    if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
 }
 
 // Upstream key selection: passthrough providers forward the client's OAuth
