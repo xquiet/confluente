@@ -323,11 +323,11 @@ future caller passing a local time gets a silently wrong tier. Assert, or take a
 
 ## 3. Are the computations and the resulting dataset coherent?
 
-**No.** The ledger is the project's only record of what routing actually cost, and three independent defects make its
-rows internally inconsistent. Any `/stats` or reconciliation feature built on top of `requests.jsonl` today would
-report wrong numbers.
+**Now yes.** The ledger is the project's only record of what routing actually cost, and three independent defects
+made its rows internally inconsistent. **D1, D2 and D3 were fixed on 2026-09-16** — the sections below are kept as
+the record of what was wrong, each carrying a note describing what shipped.
 
-### D1 — `cost_est` is not derived from the token counts stored beside it · **High**
+### D1 — `cost_est` is not derived from the token counts stored beside it · **High** · FIXED
 
 Every ledger row carries `input_tokens`, `output_tokens` and `cost_est`. The first two are the upstream's real
 counts when the provider reports them. `cost_est` is `RouteResult.Cost`, computed at routing time from
@@ -346,7 +346,13 @@ an order of magnitude. The row contains everything needed to compute the truth a
 add `cost_actual`, recomputed from the harvested `input_tokens`/`output_tokens` at ledger-append time. Extract a
 `CostCalculator.For(rate, inTokens, outTokens)` used by both sites so they cannot drift.
 
-### D2 — The OpenAI wire discards the upstream's real token counts · **High**
+**Shipped.** `Pricing.Cost(rateIn, rateOut, inTokens, outTokens)` is the one formula, used by the router's ranked and
+forced paths and by the ledger's new `cost_actual`. `RouteResult` now carries `RateCostIn`/`RateCostOut` — the rates
+actually in force at the chosen tier — so the ledger prices the real token counts without re-reading the price store
+at a possibly different clock reading. `cost_actual` stays `null` when the upstream reported no usage, and is `0.0`
+for subscription-billed requests (whose marginal cost really is nil).
+
+### D2 — The OpenAI wire discards the upstream's real token counts · **High** · FIXED
 
 `OpenAiWire.ParseChunk` and `ParseCompletion` both parse `prompt_tokens` correctly. `Program.cs` then ignores it:
 
@@ -362,7 +368,15 @@ if (chunk.FinishReason is string fr) finishReason = fr;     finishReason  = comp
 and calibrating the estimator against reality — the obvious next step for a cost router — is impossible from this
 data. One line per site fixes it: `if (chunk.PromptTokens is int p) inputTokens = p;`.
 
-### D3 — Three hand-written ledger schemas that have already drifted · Medium
+**Shipped.** Both OpenAI-wire paths now harvest `prompt_tokens` into `inputTokens` (streaming from the usage chunk,
+non-streaming from the completion). A `TokensEstimated` flag records whether the count is measured or the heuristic,
+so estimated and measured rows are finally distinguishable — the prerequisite for calibrating the estimator. On the
+streaming path the wire still commits the pre-call estimate in `message_start` (it must, before any token arrives),
+but the ledger is written after the stream ends and carries the real count. Verified live against DeepSeek's
+OpenAI-compat endpoint: a short request that estimated 5 prompt tokens reported 35 real, and the ledger recorded
+`tokens_estimated: false, input_tokens: 35, output_tokens: 15, cost_actual: 1.666e-05 < cost_est: 2.884e-05`.
+
+### D3 — Three hand-written ledger schemas that have already drifted · Medium · FIXED
 
 The ledger entry is constructed as an anonymous object at three separate sites (`Program.cs:209`, `:605`, `:706`).
 The dry-run row is missing `auth`, `auth_fp`, `unified_5h_utilization`, `unified_7d_utilization` and
@@ -374,11 +388,20 @@ versioning to protect it.
 **Fix.** One `LedgerEntry` record, one `Ledger.Append(LedgerEntry)` overload, a `schema_version` field, and nullable
 fields written explicitly as `null` rather than omitted.
 
-### D4 — Streaming providers that omit usage record zero output · Medium
+**Shipped.** One `LedgerEntry` record replaced all three anonymous objects, serialized snake_case with nulls written
+explicitly and a `schema: 1` field. `QuotaTracker`'s three load-bearing fields (`ts`, `model`, `billing`) keep their
+names, pinned by test. One trap surfaced along the way: `SnakeCaseLower` renders `Unified5hUtilization` as
+`unified5h_utilization`, dropping the underscore before the digit — a silent rename of the old `unified_5h_utilization`
+that would have broken any reader of an existing ledger, so those two names are pinned with `[JsonPropertyName]`.
+
+### D4 — Streaming providers that omit usage record zero output · Medium · FIXED
 
 If an OpenAI-wire provider does not send a final usage chunk, `outputTokens` stays 0 and the ledger claims the
 request produced nothing — while `cost_est` simultaneously claims it produced `max_tokens`. The same row asserts both.
 Record `output_tokens: null` when no usage arrived, and count such rows so the gap is visible.
+
+**Shipped.** `OutputTokens` is now `int?` and stays null when the upstream reported no usage, distinct from a real
+zero; `CostActual` is null in the same case, so a request whose usage never arrived no longer reads as a free call.
 
 ### D5 — `cache_hit_in` is collected, stored, and never used · Low
 
@@ -504,9 +527,10 @@ inside it. Extract a `MessagesEndpoint` class with the loop as an explicit state
 (`RouteAttempt` → `Outcome { Served, FailOver, Terminal }`), so each attempt's inputs are visible and testable. The
 catch ladder is currently the control flow; make it produce values instead.
 
-**R2 — One `LedgerEntry` record · High value, low effort.** Kills **D3**, is the precondition for **D1**'s
-`cost_actual`, and takes an afternoon. Do this first — it is the cheapest item on the list with the largest
-correctness return.
+**R2 — One `LedgerEntry` record · High value, low effort. DONE 2026-09-16.** Kills **D3**, was the precondition for
+**D1**'s `cost_actual` and **D4**'s nullable output, and gave the schema a version field. The one `Ledger.Append`
+call site is now the dry-run/classifier/relay rows' single point of truth, so a future field change cannot drift
+between them again.
 
 **R3 — Consolidate the two trackers · High value, low effort. DONE 2026-09-15.** `QuotaTracker` and `FailureTracker`
 were the same pattern (a quarantine map plus a counter) implemented twice with three different locking disciplines
@@ -515,10 +539,11 @@ now owns every bench; the trackers are thin wrappers, and both bugs are unrepres
 behaviours into the open — the zero-cooldown disagreement and the never-shorten rule — which are now documented and
 tested rather than accidental.
 
-**R4 — A `Pricing` module · Medium value.** `RateAt`, the ranking formula and the (missing) actual-cost computation
-are the system's reason to exist and are currently spread across `PriceStore`, `Router.Route` and `Router.Make` with
-inconsistent missing-price semantics (**C6**). One module owning "what does this cost" would close **C6**, **D1**
-and **D5** together.
+**R4 — A `Pricing` module · Medium value. DONE 2026-09-16.** `RateAt`, the ranking formula and the (missing)
+actual-cost computation are the system's reason to exist and were spread across `PriceStore`, `Router.Route` and
+`Router.Make` with inconsistent missing-price semantics (**C6**). One `Pricing.Cost` module now owns "what does this
+cost", closing **D1**; **C6** (the forced-route `$0` fallback) and **D5** (cache-hit) remain for a later pass over
+the rate tiers.
 
 **Not worth refactoring.** `Translator.SanitizePattern` and `EscapeBracketInClass` are gnarly, but they are pure,
 well-commented, covered by tests, and encode hard-won knowledge about four providers' regex validators — leave them
@@ -532,7 +557,7 @@ correctly (**C8** aside). The wire DTO layer needs nothing.
 1. ~~**S1** (auth bypass) and **S3** (rebinding) — together, they are the only issues with an external attacker in the loop.~~ **Done 2026-09-15** (with S2 and S6).
 2. ~~**C1**/**C2** via **R3** — stability under the concurrency the client actually generates.~~ **Done 2026-09-15.**
 3. ~~**C3** — either wire up the filter or delete the setting and its bookkeeping.~~ **Done 2026-09-15** (wired up).
-4. **R2**, then **D2** and **D1** — make the ledger mean what it says before anything is built on it. ← **next**
+4. ~~**R2**, then **D2** and **D1** — make the ledger mean what it says before anything is built on it.~~ **Done 2026-09-16** (with D3, D4 and R4).
 5. **P7**, finishing **P1** — rotate the ledger, then make the replay O(newest file) rather than O(history).
 6. **C4**, **C5**, **P2**, **P3** — hot-path correctness and cost.
 7. **R1** — once the above have shown exactly which seams the handler needs.
