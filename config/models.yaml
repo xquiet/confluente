@@ -68,11 +68,20 @@
 # Z.ai — flat pricing, no time windows. Live-verified 2026-09-16 on the
 # anthropic leg: every GLM chat model now answers thinking:disabled with a
 # 200, but all except glm-4-32b still emit a thinking block regardless — so
-# they are always_on. tool_choice any is accepted by every probed model, but
-# the cheap/flash models keep tool-use:basic conservatively (complex-schema
-# and verdict reliability not separately proven). The free tiers
-# (glm-4.7-flash, glm-4.5-flash, glm-4.6v-flash) return 529 — unavailable on
-# the anthropic leg.
+# they are always_on.
+#
+# tool-use tier is a QUALITY PROXY, not a live-probe result. Probed every
+# model: all select the right tool among six and accept tool_choice any, and
+# all (glm-5.3 included) mangle an anyOf schema into a JSON string — so no
+# probe separates the tiers. The router forces tool-use:reliable on classifier
+# requests precisely so cheap models never carry verdicts; promoting the
+# flash/air models to reliable would undo that safeguard. They stay basic.
+# To try a tightened split, flip `tool-use:basic` to `tool-use:reliable` on
+# the entries below; revert the whole set with
+# `git checkout glm-tool-use-conservative -- config/models.yaml`.
+#
+# The free tiers (glm-4.7-flash, glm-4.5-flash, glm-4.6v-flash) return 529 —
+# unavailable on the anthropic leg.
 - id: glm-5.3
   provider: zai
   context: 1000000
@@ -107,11 +116,10 @@
 
 # Z.ai additions (2026-09-16). Prices are from the published pricing page;
 # context from the per-model guide. thinking was live-verified on the
-# anthropic leg (see the section note above). tool-use tiers are conservative
-# — every probed model accepts tool_choice any, but the flash/air models stay
-# basic until complex-schema and verdict reliability are proven. Free tiers
-# are registered disabled:true — a zero price would win the cost driver every
-# time and hijack auto-routing, and they return 529 on the anthropic leg.
+# anthropic leg; tool-use tiers follow the quality-proxy rationale in the
+# section note above. Free tiers are registered disabled:true — a zero price
+# would win the cost driver every time and hijack auto-routing, and they
+# return 529 on the anthropic leg.
 - id: glm-5.2
   provider: zai
   context: 1000000
