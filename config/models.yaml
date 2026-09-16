@@ -25,19 +25,23 @@
 # (2x the off-peak) still loses to them. A preference knob, not price data;
 # tune freely (spec §4.3).
 
-- id: deepseek-v4-flash
+# DeepSeek-V4.1 renamed the flash line: deepseek-v4-flash and
+# deepseek-v4-flash-vision-exp are both legacy names that now alias to
+# deepseek-flash (Vision is now part of the base flash model). Prices updated
+# to the current page (2026-09): flash dropped, pro unchanged.
+- id: deepseek-flash
   provider: deepseek
   key_file: ~/.secrets/deepseekv4flash_mga_nightfall.key
   context: 1000000
   quality: 10
-  caps: [tool-use:basic, thinking, coding, speed:fast]
+  caps: [tool-use:basic, vision, thinking, coding, speed:fast]
   prices:
-    cost_in: 0.44          # peak cache-miss input
-    cost_out: 1.32         # peak output
-    cache_hit_in: 0.014
-    off_peak_in: 0.22
-    off_peak_out: 0.66
-    off_peak_cache_hit_in: 0.007
+    cost_in: 0.30          # peak cache-miss input
+    cost_out: 1.20         # peak output
+    cache_hit_in: 0.006
+    off_peak_in: 0.15
+    off_peak_out: 0.60
+    off_peak_cache_hit_in: 0.003
     peak_windows_utc:
       - { start: 1, end: 4, days: weekdays }
       - { start: 6, end: 10, days: weekdays }
@@ -55,23 +59,6 @@
     off_peak_in: 0.66
     off_peak_out: 1.98
     off_peak_cache_hit_in: 0.022
-    peak_windows_utc:
-      - { start: 1, end: 4, days: weekdays }
-      - { start: 6, end: 10, days: weekdays }
-
-- id: deepseek-v4-flash-vision-exp
-  provider: deepseek
-  key_file: ~/.secrets/deepseekv4flash_mga_nightfall.key
-  context: 1000000
-  quality: 10
-  caps: [tool-use:basic, vision, thinking, coding, speed:fast]
-  prices:
-    cost_in: 0.44
-    cost_out: 1.32
-    cache_hit_in: 0.014
-    off_peak_in: 0.22
-    off_peak_out: 0.66
-    off_peak_cache_hit_in: 0.007
     peak_windows_utc:
       - { start: 1, end: 4, days: weekdays }
       - { start: 6, end: 10, days: weekdays }
@@ -109,6 +96,166 @@
     cost_in: 0.30
     cost_out: 0.90
     cache_hit_in: 0.05
+
+# Z.ai additions (2026-09-16) — PROVISIONAL. Prices are from the published
+# pricing page; context is from the per-model guide; thinking/caps are
+# inferred from the chat-completion doc's thinking table, NOT yet verified
+# live against the anthropic endpoint (the original entries were). Treat as
+# seeds: `dotnet run -- prices update` refreshes prices, and a live pass
+# should confirm each `thinking` value before these carry production traffic.
+# Free tiers are registered disabled:true — a zero price would win the cost
+# driver every time and hijack auto-routing.
+- id: glm-5.2
+  provider: zai
+  context: 1000000
+  caps: [tool-use:reliable, thinking, coding]
+  prices:
+    cost_in: 1.40
+    cost_out: 4.40
+    cache_hit_in: 0.26
+
+- id: glm-5.1
+  provider: zai
+  context: 200000
+  caps: [tool-use:reliable, thinking, coding]
+  prices:
+    cost_in: 1.40
+    cost_out: 4.40
+    cache_hit_in: 0.26
+
+- id: glm-5
+  provider: zai
+  context: 200000
+  caps: [tool-use:reliable, thinking, coding]
+  prices:
+    cost_in: 1.00
+    cost_out: 3.20
+    cache_hit_in: 0.20
+
+- id: glm-4.7
+  provider: zai
+  context: 200000
+  caps: [tool-use:reliable, thinking, coding]
+  thinking: always_on
+  prices:
+    cost_in: 0.60
+    cost_out: 2.20
+    cache_hit_in: 0.11
+
+- id: glm-4.7-flashx
+  provider: zai
+  context: 200000
+  caps: [tool-use:basic, thinking, speed:fast]
+  thinking: always_on
+  prices:
+    cost_in: 0.07
+    cost_out: 0.40
+    cache_hit_in: 0.01
+
+- id: glm-4.7-flash
+  provider: zai
+  context: 200000
+  caps: [tool-use:basic, thinking, speed:fast]
+  thinking: always_on
+  # Free tier: zero price would always win the cost driver — pin-only.
+  disabled: true
+  prices:
+    cost_in: 0.0
+    cost_out: 0.0
+
+- id: glm-4.6
+  provider: zai
+  context: 200000
+  caps: [tool-use:reliable, thinking, coding]
+  prices:
+    cost_in: 0.60
+    cost_out: 2.20
+    cache_hit_in: 0.11
+
+- id: glm-4.5
+  provider: zai
+  context: 128000
+  caps: [tool-use:reliable, thinking]
+  prices:
+    cost_in: 0.60
+    cost_out: 2.20
+    cache_hit_in: 0.11
+
+- id: glm-4.5-x
+  provider: zai
+  context: 128000
+  caps: [tool-use:reliable, thinking, coding]
+  prices:
+    cost_in: 2.20
+    cost_out: 8.90
+    cache_hit_in: 0.45
+
+- id: glm-4.5-air
+  provider: zai
+  context: 128000
+  caps: [tool-use:basic, thinking, speed:fast]
+  prices:
+    cost_in: 0.20
+    cost_out: 1.10
+    cache_hit_in: 0.03
+
+- id: glm-4.5-airx
+  provider: zai
+  context: 128000
+  caps: [tool-use:basic, thinking]
+  prices:
+    cost_in: 1.10
+    cost_out: 4.50
+    cache_hit_in: 0.22
+
+- id: glm-4.5-flash
+  provider: zai
+  context: 128000
+  caps: [tool-use:basic, speed:fast]
+  # Free tier: pin-only.
+  disabled: true
+  prices:
+    cost_in: 0.0
+    cost_out: 0.0
+
+- id: glm-4-32b-0414-128k
+  provider: zai
+  context: 128000
+  caps: [tool-use:basic]
+  # Legacy: predates thinking support; no cached-input tier. Pin-only.
+  disabled: true
+  prices:
+    cost_in: 0.10
+    cost_out: 0.10
+
+- id: glm-4.6v-flashx
+  provider: zai
+  context: 128000
+  caps: [tool-use:basic, vision, speed:fast]
+  prices:
+    cost_in: 0.04
+    cost_out: 0.40
+    cache_hit_in: 0.004
+
+- id: glm-4.6v-flash
+  provider: zai
+  context: 128000
+  caps: [tool-use:basic, vision, speed:fast]
+  # Free tier: pin-only.
+  disabled: true
+  prices:
+    cost_in: 0.0
+    cost_out: 0.0
+
+- id: glm-4.5v
+  provider: zai
+  context: 128000
+  caps: [tool-use:basic, vision, thinking]
+  thinking: always_on
+  prices:
+    cost_in: 0.60
+    cost_out: 1.80
+    cache_hit_in: 0.11
 
 # Kimi — anthropic-native leg, flat pricing. kimi-k2.7-code-highspeed
 # (1.90 / 8.00) deliberately not registered: speed is not a driver.
