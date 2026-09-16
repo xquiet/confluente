@@ -218,6 +218,17 @@ public class LedgerTests
             Ledger.Sha256("abc"));
     }
 
+    [Fact]
+    public void Fingerprint_IsStableTruncatedSha256()
+    {
+        // 8 hex chars = 32 bits: enough to tell sessions apart, but not a full
+        // 256-bit hash of the bearer persisted to disk.
+        Assert.Equal(8, Ledger.Fingerprint("abc").Length);
+        Assert.Equal(Ledger.Sha256("abc")[..8], Ledger.Fingerprint("abc"));
+        Assert.Equal(Ledger.Fingerprint("abc"), Ledger.Fingerprint("abc")); // stable across calls
+        Assert.NotEqual(Ledger.Fingerprint("abc"), Ledger.Fingerprint("abd"));
+    }
+
     private static string TempDir()
     {
         var dir = Path.Combine(Path.GetTempPath(), "confluente-ledger-" + Guid.NewGuid().ToString("N"));

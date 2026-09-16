@@ -66,8 +66,8 @@ public sealed class LedgerEntry
     public string? Auth { get; init; }
 
     /// <summary>
-    /// SHA-256 of the passthrough OAuth bearer, when one was forwarded; null
-    /// otherwise. Never the raw token.
+    /// A truncated SHA-256 of the passthrough OAuth bearer (8 hex chars, 32
+    /// bits), when one was forwarded; null otherwise. Never the raw token.
     /// </summary>
     public string? AuthFp { get; init; }
 
@@ -187,6 +187,10 @@ public sealed class Ledger
         _retentionDays = retentionDays;
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
         Directory.CreateDirectory(dir);
+        // The ledger records costs and a bearer fingerprint — owner-only, not
+        // the umask default, so other local users cannot read it.
+        if (OperatingSystem.IsLinux())
+            File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Prune();
     }
 
@@ -290,4 +294,11 @@ public sealed class Ledger
     /// </remarks>
     public static string Sha256(string value) =>
         Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(value))).ToLowerInvariant();
+
+    /// <summary>
+    /// First 8 hex characters of <see cref="Sha256"/> — a stable per-session
+    /// identifier with 32 bits of entropy, enough to tell two sessions apart
+    /// in the ledger without persisting a full 256-bit hash of the bearer.
+    /// </summary>
+    public static string Fingerprint(string value) => Sha256(value)[..8];
 }
