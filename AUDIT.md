@@ -566,12 +566,19 @@ DTOs are well factored, and the pure logic (`Router`, `ClassifierGuard`, `Transl
 genuinely unit-testable and well tested. The problems are concentrated in three places, and all three are the places
 the defects above cluster.
 
-**R1 — Break up `Program.cs` (740 lines) · High value.** The `/v1/messages` handler is one ~260-line lambda holding
-the failover loop, the dry-run path, key resolution, nine catch clauses and two of the three ledger schemas. It is
-the only significant part of the system with no direct test coverage, and **C4**, **D1**, **D2** and **D3** all live
-inside it. Extract a `MessagesEndpoint` class with the loop as an explicit state machine
-(`RouteAttempt` → `Outcome { Served, FailOver, Terminal }`), so each attempt's inputs are visible and testable. The
-catch ladder is currently the control flow; make it produce values instead.
+**R1 — Break up `Program.cs` (740 lines) · High value. DONE 2026-09-16.** The `/v1/messages` handler was one
+~260-line lambda holding the failover loop, the dry-run path, key resolution, nine catch clauses and two of the
+three ledger schemas. It was the only significant part of the system with no direct test coverage, and **C4**,
+**D1**, **D2** and **D3** all lived inside it.
+
+**Shipped** in two passes: the bug-fix passes (C4/D1/D2/D3) had already extracted `RequireAuth`, `RunAttempt`,
+`Row`, `UpstreamClientMessage` and `SecretScrub`; the refactor pass then pulled the ~60-line dry-run body into
+`WriteDryRun` and the three duplicated "JSON-vs-SSE error" blocks into `WriteError`, and fixed the dry-run block's
+mis-indentation. The handler is now ~140 lines with the failover loop as the only remaining non-trivial shape. The
+full `RouteAttempt → Outcome` state machine the audit sketched is deliberately deferred: the `when`-guard
+classification it would extract is the part the tests cannot exercise (no TestServer harness), so restructuring it
+buys no testability today and risks the streaming/failover behavior that is only covered by live smoke. Verified
+live after the refactor: dry-run (JSON, SSE, ledger row) and the error envelope are byte-identical to before.
 
 **R2 — One `LedgerEntry` record · High value, low effort. DONE 2026-09-16.** Kills **D3**, was the precondition for
 **D1**'s `cost_actual` and **D4**'s nullable output, and gave the schema a version field. The one `Ledger.Append`
@@ -606,4 +613,4 @@ correctly (**C8** aside). The wire DTO layer needs nothing.
 4. ~~**R2**, then **D2** and **D1** — make the ledger mean what it says before anything is built on it.~~ **Done 2026-09-16** (with D3, D4 and R4).
 5. ~~**P7**, finishing **P1** — rotate the ledger, then make the replay O(newest file) rather than O(history).~~ **Done 2026-09-16.**
 6. ~~**C4**, **C5**, **P2**, **P3** — hot-path correctness and cost.~~ **Done 2026-09-16.**
-7. **R1** — once the above have shown exactly which seams the handler needs.
+7. ~~**R1** — once the above have shown exactly which seams the handler needs.~~ **Done 2026-09-16** (helper extraction; state machine deferred — see R1).
