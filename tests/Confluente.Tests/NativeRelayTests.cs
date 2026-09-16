@@ -191,4 +191,37 @@ public class NativeRelayTests
         Assert.Contains("\"type\":\"thinking\"", handler.Captured);
         Assert.Contains("\"prior\"", handler.Captured);
     }
+
+    [Fact]
+    public async Task CompleteAsync_RestoresTheCallerRequest_ForFailoverReRoute()
+    {
+        // P2: the outbound body is stripped, but the caller's request must
+        // keep its thinking block and untouched model/stream so a failover to
+        // a strip_thinking:false provider (DeepSeek) can send them back.
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k");
+        var req = HistoryWithThinking();
+        await client.CompleteAsync(req, "m", CancellationToken.None);
+
+        var types = req.Messages[1].Content.EnumerateArray()
+            .Select(b => b.GetProperty("type").GetString()).ToArray();
+        Assert.Equal(new[] { "thinking", "text" }, types);
+        Assert.Equal("", req.Model);      // "m" was written to the wire, not to req
+        Assert.Null(req.Stream);          // CompleteAsync forces stream:false on the wire only
+    }
+
+    [Fact]
+    public async Task CompleteAsync_RestoresToolChoice_AfterNormalization()
+    {
+        // A string tool_choice is normalized to the object form upstream, but
+        // the caller's request stays in the form it arrived in.
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k");
+        var req = HistoryWithThinking();
+        req.ToolChoice = JsonSerializer.SerializeToElement("auto");
+        await client.CompleteAsync(req, "m", CancellationToken.None);
+
+        Assert.Contains("\"tool_choice\":{\"type\":\"auto\"}", handler.Captured);
+        Assert.Equal("\"auto\"", req.ToolChoice!.Value.GetRawText());  // still the string
+    }
 }

@@ -64,7 +64,7 @@ var prices = PriceStore.Load(configDir, cfg.Models, cfg.Gateway.PriceTtlDays);
 foreach (var stale in prices.StaleModels(DateTime.UtcNow))
     Console.WriteLine($"[confluente] price for '{stale}' is stale/unverified — run: dotnet run -- prices update");
 
-var pinFile = Path.Combine(configDir, ".force");
+var pinFile = new PinFile(Path.Combine(configDir, ".force"));
 
 var builder = WebApplication.CreateSlimBuilder(args);
 builder.WebHost.UseUrls(cfg.Gateway.Bind);
@@ -168,7 +168,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     }
 
     var est = Translator.EstimateInputTokens(req);
-    var pin = File.Exists(pinFile) ? File.ReadAllText(pinFile).Trim() : null;
+    var pin = pinFile.Value;
     var effectivePin = pin ?? (cfg.Gateway.DefaultModel != "auto" ? cfg.Gateway.DefaultModel : null);
     var isClassifier = req.QuerySource == "auto_mode";
     // query_source is a Claude Code client-internal marker, not an Anthropic
@@ -624,7 +624,10 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         // NON-streaming — see Wire/Anthropic.cs), and the verdict must be
         // exactly one clean tag: backend text is buffered and re-emitted
         // via CleanVerdict, which fails closed with a deny.
-        ClassifierGuard.PrepareClassifierRequest(req, modelDef, provider.Wire);
+        // PrepareClassifierRequest returns a copy when it must rewrite
+        // thinking/max_tokens, so the caller's request stays intact for a
+        // failover re-route.
+        req = ClassifierGuard.PrepareClassifierRequest(req, modelDef, provider.Wire);
         var acc = new StringBuilder();
         if (provider.Wire == "anthropic")
         {

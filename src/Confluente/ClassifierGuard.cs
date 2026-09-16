@@ -44,8 +44,8 @@ public static class ClassifierGuard
     public const int ClassifierVerdictHeadroom = 1024;
 
     /// <summary>
-    /// Rewrites <c>thinking</c> and <c>max_tokens</c> in place for models that
-    /// reject the client's classifier defaults (thinking disabled,
+    /// Rewrites <c>thinking</c> and <c>max_tokens</c> for models that reject
+    /// the client's classifier defaults (thinking disabled,
     /// <c>max_tokens</c> 64 on stage 1).
     /// </summary>
     /// <remarks>
@@ -56,14 +56,21 @@ public static class ClassifierGuard
     /// stream mid-think. A request that already enabled thinking keeps its own
     /// budget. The <c>openai</c> wire does not map thinking, so it passes
     /// through untouched.
+    /// <para>
+    /// The result is a <em>copy</em> when anything changes, and the caller's
+    /// request otherwise: the caller replays the same request on a failover
+    /// re-route, and re-deriving capabilities from a mutated one would add a
+    /// phantom <c>thinking</c> tag and a raised <c>max_tokens</c>.
+    /// </para>
     /// </remarks>
-    /// <param name="req">The classifier request, mutated in place.</param>
+    /// <param name="req">The classifier request; never mutated.</param>
     /// <param name="model">The routed model, for its thinking policy.</param>
     /// <param name="wire">The provider's wire protocol.</param>
-    public static void PrepareClassifierRequest(AnthropicRequest req, ModelDef model, string wire)
+    /// <returns>The request to send: a prepared copy, or <paramref name="req"/> unchanged.</returns>
+    public static AnthropicRequest PrepareClassifierRequest(AnthropicRequest req, ModelDef model, string wire)
     {
-        if (wire != "anthropic") return;
-        if (model.Thinking is not ("always_on" or "requires_on")) return;
+        if (wire != "anthropic") return req;
+        if (model.Thinking is not ("always_on" or "requires_on")) return req;
 
         int? budget = null;
         if (req.Thinking is JsonElement e && e.ValueKind == JsonValueKind.Object
@@ -71,9 +78,10 @@ public static class ClassifierGuard
             && e.TryGetProperty("budget_tokens", out var b) && b.ValueKind == JsonValueKind.Number)
             budget = b.GetInt32();
 
+        var prepared = req.Clone();
         if (budget == null)
         {
-            req.Thinking = JsonSerializer.SerializeToElement(new
+            prepared.Thinking = JsonSerializer.SerializeToElement(new
             {
                 type = "enabled",
                 budget_tokens = ClassifierThinkingBudget
@@ -83,8 +91,9 @@ public static class ClassifierGuard
 
         // anthropic rule: budget_tokens < max_tokens — always-on models
         // think no matter what, so the verdict needs room after the budget.
-        if (req.MaxTokens <= budget.Value)
-            req.MaxTokens = budget.Value + ClassifierVerdictHeadroom;
+        if (prepared.MaxTokens <= budget.Value)
+            prepared.MaxTokens = budget.Value + ClassifierVerdictHeadroom;
+        return prepared;
     }
 
     /// <summary>

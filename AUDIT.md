@@ -165,8 +165,8 @@ configurable daily cost ceiling checked against the ledger.
 | C1 | `QuotaTracker` dictionaries mutated without synchronization | `QuotaTracker.cs:128,141` | **High** | **Fixed** |
 | C2 | `FailureTracker` reads its quarantine map outside the lock | `FailureTracker.cs:97,104` | **High** | **Fixed** |
 | C3 | `subscription_quota_limit` is configured but never consulted | `QuotaTracker.cs:116` | **High** | **Fixed** |
-| C4 | Classifier request mutated in place, drifting across failovers | `Program.cs:525` | Medium | open |
-| C5 | `.force` pin read has a TOCTOU that surfaces as a 500 | `Program.cs:128` | Medium | open |
+| C4 | Classifier request mutated in place, drifting across failovers | `Program.cs:525` | Medium | **Fixed** |
+| C5 | `.force` pin read has a TOCTOU that surfaces as a 500 | `Program.cs:128` | Medium | **Fixed** |
 | C6 | Forced route with no price data is logged as costing $0 | `Router.cs:287` | Medium | open |
 | C7 | Multi-line SSE `data:` payloads are truncated to the last line | `AnthropicNativeClient.cs:399` | Medium | open |
 | C8 | `prices update` crashes on a partially-parsed DeepSeek table | `PriceUpdater.cs:85` | Low | open |
@@ -248,7 +248,7 @@ then falls through to paid `deepseek-v4-flash` — each subscription model spend
 stepping aside, and the request still getting served rather than 529-ing. After a restart the eleventh request still
 routes to deepseek, confirming the ledger replay carries the spend across process boundaries.
 
-### C4 — Classifier mutation drifts across failover attempts · Medium
+### C4 — Classifier mutation drifts across failover attempts · Medium · FIXED
 
 `ClassifierGuard.PrepareClassifierRequest(req, modelDef, provider.Wire)` mutates the **caller's** `req` in place:
 it sets `req.Thinking` and raises `req.MaxTokens`. `AnthropicNativeClient` deep-clones before its own mutations,
@@ -263,11 +263,12 @@ client never asked for — it can pick a different model than it should, or find
 
 `est` is likewise computed once before the loop while `req` changes inside it, so the two disagree from attempt 2 on.
 
-**Fix.** Clone inside `PrepareClassifierRequest` and return the prepared request, leaving the caller's copy
-pristine; or hoist capability derivation and `needCtx` out of the loop so every attempt filters against the request
-as it arrived.
+**Shipped.** `PrepareClassifierRequest` returns a copy when it must rewrite thinking/max_tokens (and the caller's
+request otherwise), built on a new `AnthropicRequest.Clone()`. `RunAttempt` reassigns its local `req` to the result,
+so the handler's request is never mutated and a failover re-derives capabilities from the request as it arrived. A
+regression test asserts the caller's `Thinking` and `MaxTokens` are untouched.
 
-### C5 — `.force` pin read races with `force auto` · Medium
+### C5 — `.force` pin read races with `force auto` · Medium · FIXED
 
 ```csharp
 var pin = File.Exists(pinFile) ? File.ReadAllText(pinFile).Trim() : null;
@@ -276,6 +277,9 @@ var pin = File.Exists(pinFile) ? File.ReadAllText(pinFile).Trim() : null;
 Runs on every request. If `confluente force auto` deletes `.force` between the two calls, `ReadAllText` throws
 `FileNotFoundException`, which no catch covers → 500. Wrap in try/catch, or better, cache the pin with a
 `FileSystemWatcher` (see **P3**).
+
+**Shipped**, as part of **P3**'s `PinFile` type: the value is checked and read from the same `FileInfo` snapshot,
+and a file that vanishes mid-read is treated as "no pin", so the delete can no longer surface as a 500.
 
 ### C6 — Forced routes with no price are logged as free · Medium
 
@@ -426,8 +430,8 @@ the prerequisite, since calibration needs real counts to calibrate against.
 | # | Bottleneck | File | Risk | Status |
 |---|---|---|---|---|
 | P1 | Full ledger replayed synchronously at every startup | `QuotaTracker.cs:52` | **High** | **Fixed** |
-| P2 | Whole request payload serialized + deserialized per attempt | `AnthropicNativeClient.cs:358,429` | **High** | open |
-| P3 | Two filesystem syscalls per request for the `.force` pin | `Program.cs:128` | Medium | open |
+| P2 | Whole request payload serialized + deserialized per attempt | `AnthropicNativeClient.cs:358,429` | **High** | **Fixed** |
+| P3 | Two filesystem syscalls per request for the `.force` pin | `Program.cs:128` | Medium | **Fixed** |
 | P4 | `EstimateInputTokens` materializes the entire payload as strings | `Translator.cs:432` | Medium | open |
 | P5 | Ledger append: global lock + open/close/flush per request | `Ledger.cs:43` | Medium | open |
 | P6 | `HttpClient` with an infinite timeout and no connection lifetime | `Program.cs:62` | Medium | open |
@@ -464,15 +468,24 @@ Large Object Heap, so the cost is gen-2 pressure, not just allocation.
 The clone exists to protect the caller's `req` from `NormalizeToolChoice` / `StripThinkingBlocks` / the `Model` and
 `Stream` assignments — four narrow, well-understood mutations.
 
-**Fix.** Serialize once to a `byte[]`/`PooledByteBufferWriter` and send that, applying the mutations to a shallow
-copy that shares the untouched `JsonElement`s (they are immutable views over their own backing buffer). Failing that,
-snapshot and restore only the four mutated fields, which needs no copy at all.
+**Shipped**, as the "snapshot and restore the four mutated fields" option. `SerializeForWire` snapshots `Model`,
+`Stream`, `ToolChoice` and every assistant message's `Content`, applies the mutations, serializes once, and restores
+in a `finally`. There is now one serialize and zero deserialize per attempt instead of two serializes plus a
+deserialize. The restore is load-bearing rather than cosmetic: two anthropic-wire providers can disagree on
+`strip_thinking`, so a request stripped for Z.ai must still carry its thinking blocks when the next attempt routes
+to DeepSeek (`strip_thinking: false`). Regression tests pin the restore of thinking blocks, model and tool_choice.
 
-### P3 — Pin file polled per request · Medium
+### P3 — Pin file polled per request · Medium · FIXED
 
 `File.Exists` + `File.ReadAllText` on every `/v1/messages` — two syscalls on the hot path for a value that changes
 only when the operator runs `force`. Cache it behind a `FileSystemWatcher`, or at minimum a 1-second TTL. Fixes
 **C5** at the same time.
+
+**Shipped**, as a `PinFile` type: the value is cached and re-read only when the file's existence or last-write time
+changed, so the steady state costs one stat and no read per request. A `FileSystemWatcher` was considered and
+rejected — for a single rarely-changed file it buys the removal of one stat at the cost of a background thread, its
+disposal, and its missed-event handling, none of which the pin's rarity justifies. `force` still takes effect on the
+next request, since a write bumps the file's mtime.
 
 ### P4 — Estimator allocates the payload again · Medium
 
@@ -565,5 +578,5 @@ correctly (**C8** aside). The wire DTO layer needs nothing.
 3. ~~**C3** — either wire up the filter or delete the setting and its bookkeeping.~~ **Done 2026-09-15** (wired up).
 4. ~~**R2**, then **D2** and **D1** — make the ledger mean what it says before anything is built on it.~~ **Done 2026-09-16** (with D3, D4 and R4).
 5. ~~**P7**, finishing **P1** — rotate the ledger, then make the replay O(newest file) rather than O(history).~~ **Done 2026-09-16.**
-6. **C4**, **C5**, **P2**, **P3** — hot-path correctness and cost.
+6. ~~**C4**, **C5**, **P2**, **P3** — hot-path correctness and cost.~~ **Done 2026-09-16.**
 7. **R1** — once the above have shown exactly which seams the handler needs.
