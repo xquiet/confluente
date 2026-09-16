@@ -141,10 +141,10 @@ public class ClassifierTests
     public void PrepareClassifier_AlwaysOn_OverridesDisabled_AndRaisesMaxTokens()
     {
         var req = ThinkingReq(enabled: false);
-        ClassifierGuard.PrepareClassifierRequest(req, AlwaysOn(), "anthropic");
-        Assert.Equal("enabled", req.Thinking!.Value.GetProperty("type").GetString());
-        Assert.Equal(ClassifierGuard.ClassifierThinkingBudget, req.Thinking.Value.GetProperty("budget_tokens").GetInt32());
-        Assert.Equal(ClassifierGuard.ClassifierThinkingBudget + ClassifierGuard.ClassifierVerdictHeadroom, req.MaxTokens);
+        var prepared = ClassifierGuard.PrepareClassifierRequest(req, AlwaysOn(), "anthropic");
+        Assert.Equal("enabled", prepared.Thinking!.Value.GetProperty("type").GetString());
+        Assert.Equal(ClassifierGuard.ClassifierThinkingBudget, prepared.Thinking.Value.GetProperty("budget_tokens").GetInt32());
+        Assert.Equal(ClassifierGuard.ClassifierThinkingBudget + ClassifierGuard.ClassifierVerdictHeadroom, prepared.MaxTokens);
     }
 
     // requires_on gets the same treatment (kimi k2.7/k2.6: disabled → 400).
@@ -152,8 +152,8 @@ public class ClassifierTests
     public void PrepareClassifier_RequiresOn_OverridesDisabled()
     {
         var req = ThinkingReq(enabled: false);
-        ClassifierGuard.PrepareClassifierRequest(req, RequiresOn(), "anthropic");
-        Assert.Equal("enabled", req.Thinking!.Value.GetProperty("type").GetString());
+        var prepared = ClassifierGuard.PrepareClassifierRequest(req, RequiresOn(), "anthropic");
+        Assert.Equal("enabled", prepared.Thinking!.Value.GetProperty("type").GetString());
     }
 
     // An explicitly-enabled request keeps its own budget — only max_tokens
@@ -162,17 +162,17 @@ public class ClassifierTests
     public void PrepareClassifier_AlwaysOn_RespectsExplicitEnabledBudget()
     {
         var req = ThinkingReq(enabled: true, maxTokens: 64);
-        ClassifierGuard.PrepareClassifierRequest(req, AlwaysOn(), "anthropic");
-        Assert.Equal(4096, req.Thinking!.Value.GetProperty("budget_tokens").GetInt32());
-        Assert.Equal(4096 + ClassifierGuard.ClassifierVerdictHeadroom, req.MaxTokens);
+        var prepared = ClassifierGuard.PrepareClassifierRequest(req, AlwaysOn(), "anthropic");
+        Assert.Equal(4096, prepared.Thinking!.Value.GetProperty("budget_tokens").GetInt32());
+        Assert.Equal(4096 + ClassifierGuard.ClassifierVerdictHeadroom, prepared.MaxTokens);
     }
 
     [Fact]
     public void PrepareClassifier_AlwaysOn_Stage2MaxTokensUntouched()
     {
         var req = ThinkingReq(enabled: false, maxTokens: 8192);
-        ClassifierGuard.PrepareClassifierRequest(req, AlwaysOn(), "anthropic");
-        Assert.Equal(8192, req.MaxTokens);
+        var prepared = ClassifierGuard.PrepareClassifierRequest(req, AlwaysOn(), "anthropic");
+        Assert.Equal(8192, prepared.MaxTokens);
     }
 
     // flexible models and the openai wire pass through untouched.
@@ -188,5 +188,17 @@ public class ClassifierTests
         ClassifierGuard.PrepareClassifierRequest(openai, AlwaysOn(), "openai");
         Assert.Equal("disabled", openai.Thinking!.Value.GetProperty("type").GetString());
         Assert.Equal(64, openai.MaxTokens);
+    }
+
+    // C4: the caller's request must survive for a failover re-route — a
+    // re-route re-derives capabilities from the original, so mutating it in
+    // place would add a phantom "thinking" tag and a raised max_tokens.
+    [Fact]
+    public void PrepareClassifier_DoesNotMutateTheCallerRequest()
+    {
+        var req = ThinkingReq(enabled: false, maxTokens: 64);
+        _ = ClassifierGuard.PrepareClassifierRequest(req, AlwaysOn(), "anthropic");
+        Assert.Equal("disabled", req.Thinking!.Value.GetProperty("type").GetString());
+        Assert.Equal(64, req.MaxTokens);
     }
 }

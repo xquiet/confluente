@@ -235,7 +235,7 @@ public class LedgerTests
         var ledger = new Ledger(dir, 0, () => now);
         ledger.Append(Entry());
         Assert.True(File.Exists(Path.Combine(dir, "requests.jsonl")));
-        Assert.Equal(1, File.ReadLines(Path.Combine(dir, "requests.jsonl")).Count());
+        Assert.Single(File.ReadLines(Path.Combine(dir, "requests.jsonl")));
     }
 
     [Fact]
@@ -258,8 +258,8 @@ public class LedgerTests
         var current = Path.Combine(dir, "requests.jsonl");
         Assert.True(File.Exists(dated), "prior day should be rotated to a dated file");
         Assert.True(File.Exists(current), "a fresh current file should begin");
-        Assert.Equal(1, File.ReadLines(dated).Count());
-        Assert.Equal(1, File.ReadLines(current).Count());
+        Assert.Single(File.ReadLines(dated));
+        Assert.Single(File.ReadLines(current));
     }
 
     [Fact]

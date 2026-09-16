@@ -337,10 +337,57 @@ public sealed class AnthropicNativeClient
     }
 
     /// <summary>
+    /// Serializes <paramref name="req"/> for the wire, applying the narrow
+    /// mutations the native leg needs — model id, an optional forced
+    /// <paramref name="stream"/> flag, <c>tool_choice</c> normalization, and
+    /// the thinking strip — then restores <paramref name="req"/> to exactly its
+    /// pre-call state before returning.
+    /// </summary>
+    /// <remarks>
+    /// The restore is load-bearing, not cosmetic: two anthropic-wire providers
+    /// can disagree on <c>strip_thinking</c>. A request stripped for Z.ai
+    /// (which rejects client-synthesized signatures) must still carry its
+    /// thinking blocks when the next attempt routes to DeepSeek
+    /// (<c>strip_thinking: false</c>), which requires them back. Cloning the
+    /// whole request for every attempt was the previous guarantee, at the cost
+    /// of a full serialize plus deserialize of a multi-megabyte body; snapshot
+    /// and restore of the four touched fields keeps the same guarantee without
+    /// the second copy.
+    /// </remarks>
+    private static string SerializeForWire(AnthropicRequest req, string modelId, bool? stream, bool stripThinking)
+    {
+        var savedModel = req.Model;
+        var savedStream = req.Stream;
+        var savedToolChoice = req.ToolChoice;
+        var savedContents = new List<(AnthropicMessage Msg, JsonElement Content)>();
+        try
+        {
+            NativeRelay.NormalizeToolChoice(req);
+            if (stripThinking)
+            {
+                foreach (var msg in req.Messages)
+                    if (msg.Role == "assistant")
+                        savedContents.Add((msg, msg.Content));
+                NativeRelay.StripThinkingBlocks(req);
+            }
+            req.Model = modelId;
+            if (stream is { } s) req.Stream = s;
+            return JsonSerializer.Serialize(req, Json.Snake);
+        }
+        finally
+        {
+            req.Model = savedModel;
+            req.Stream = savedStream;
+            req.ToolChoice = savedToolChoice;
+            foreach (var (msg, content) in savedContents) msg.Content = content;
+        }
+    }
+
+    /// <summary>
     /// Streams a Messages response, invoking <paramref name="onEvent"/> with
     /// each rewritten (event name, data) pair.
     /// </summary>
-    /// <param name="req">The client's request; cloned, not mutated.</param>
+    /// <param name="req">The client's request; never mutated.</param>
     /// <param name="modelId">Registry model id to send upstream and report back.</param>
     /// <param name="onEvent">Receives each relayed SSE event.</param>
     /// <param name="ct">Cancellation token.</param>
@@ -349,18 +396,14 @@ public sealed class AnthropicNativeClient
     public async Task<(int? Input, int? Output, string? StopReason, NativeQuota Quota)> StreamAsync(
         AnthropicRequest req, string modelId, Func<string, string, Task> onEvent, CancellationToken ct)
     {
-        // the gateway routes under 'auto'/pins — the upstream must see the
-        // concrete registry id, not the virtual name. Work on a clone: the
-        // caller's request object survives untouched for a 429 failover
-        // re-route.
-        req = JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
-        NativeRelay.NormalizeToolChoice(req);
-        if (_stripThinking) NativeRelay.StripThinkingBlocks(req);
-        req.Model = modelId;
+        // SerializeForWire applies the narrow mutations (model id, tool_choice
+        // normalization, thinking strip) and restores req before returning, so
+        // the caller's request survives intact for a 429 failover re-route.
+        var body = SerializeForWire(req, modelId, stream: null, _stripThinking);
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
         ApplyHeaders(request);
-        request.Content = new StringContent(JsonSerializer.Serialize(req, Json.Snake), Encoding.UTF8, "application/json");
+        request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
         if (!response.IsSuccessStatusCode)
         {
@@ -409,9 +452,9 @@ public sealed class AnthropicNativeClient
 
     /// <summary>
     /// Requests a non-streaming Messages response, forcing
-    /// <c>stream: false</c> on the cloned request.
+    /// <c>stream: false</c> on the wire.
     /// </summary>
-    /// <param name="req">The client's request; cloned, not mutated.</param>
+    /// <param name="req">The client's request; never mutated.</param>
     /// <param name="modelId">Registry model id to send upstream and report back.</param>
     /// <param name="ct">Cancellation token.</param>
     /// <returns>
@@ -422,17 +465,13 @@ public sealed class AnthropicNativeClient
     public async Task<(string Json, string? StopReason, int? Input, int? Output, NativeQuota Quota)> CompleteAsync(
         AnthropicRequest req, string modelId, CancellationToken ct)
     {
-        // clone: the caller's request keeps its stream flag for a failover
-        // re-route (see StreamAsync)
-        req = JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(req, Json.Snake), Json.Snake)!;
-        NativeRelay.NormalizeToolChoice(req);
-        if (_stripThinking) NativeRelay.StripThinkingBlocks(req);
-        req.Model = modelId;
-        req.Stream = false;
+        // stream is forced false on the wire; req itself is restored, so the
+        // caller keeps its stream flag for a failover re-route.
+        var outbound = SerializeForWire(req, modelId, stream: false, _stripThinking);
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
         ApplyHeaders(request);
-        request.Content = new StringContent(JsonSerializer.Serialize(req, Json.Snake), Encoding.UTF8, "application/json");
+        request.Content = new StringContent(outbound, Encoding.UTF8, "application/json");
         using var response = await _http.SendAsync(request, ct);
         if (!response.IsSuccessStatusCode)
         {

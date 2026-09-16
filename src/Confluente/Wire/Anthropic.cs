@@ -127,6 +127,14 @@ public sealed class AnthropicRequest
     /// <summary>Opaque client metadata, passed through untouched.</summary>
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public JsonElement? Metadata { get; set; }
+
+    /// <summary>
+    /// A deep copy independent of this instance, so a caller can mutate the
+    /// copy (thinking, max_tokens, model, …) without touching the original —
+    /// the original must survive intact for a failover re-route.
+    /// </summary>
+    public AnthropicRequest Clone() =>
+        JsonSerializer.Deserialize<AnthropicRequest>(JsonSerializer.Serialize(this, Json.Snake), Json.Snake)!;
 }
 
 /// <summary>One conversation turn.</summary>
