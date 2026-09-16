@@ -59,6 +59,14 @@ if (cfg.Gateway.Token.Length == 0 || cfg.Gateway.Token == GatewaySettings.Defaul
     Environment.ExitCode = 1;
     return;
 }
+// Warn about key files broader than 0600 — a key is a secret, and a file
+// written by hand under the default umask is group/other readable.
+foreach (var p in cfg.Providers.Values)
+    WarnLooseKeyFile(p.KeyFile, configDir);
+foreach (var m in cfg.Models)
+    WarnLooseKeyFile(m.KeyFile, configDir);
+WarnLooseKeyFile(cfg.Gateway.TokenFile, configDir);
+
 Console.WriteLine($"[confluente] {AppVersion()} listening on {cfg.Gateway.Bind} (config {configDir})");
 var prices = PriceStore.Load(configDir, cfg.Models, cfg.Gateway.PriceTtlDays);
 foreach (var stale in prices.StaleModels(DateTime.UtcNow))
@@ -568,6 +576,20 @@ static string? RequireAuth(HttpContext ctx, AppConfig cfg)
     };
 }
 
+// Emits one startup warning when a configured secret file is readable or
+// writable by group or other. A missing file is the loader's concern, not
+// here; an absent path simply skips the check.
+static void WarnLooseKeyFile(string keyFile, string configDir)
+{
+    if (string.IsNullOrEmpty(keyFile) || !OperatingSystem.IsLinux()) return;
+    var path = Keys.ResolvePath(keyFile, configDir);
+    if (!File.Exists(path)) return;
+    const UnixFileMode groupOrOther = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+        | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+    if ((File.GetUnixFileMode(path) & groupOrOther) != 0)
+        Console.Error.WriteLine($"[confluente] warning: secret file '{keyFile}' is group/other accessible — run: chmod 600 {path}");
+}
+
 // Upstream key selection: passthrough providers forward the client's OAuth
 // bearer (subscription billing); when the client sent none (static-token
 // session, auth: key mode), the provider's own key is the fallback. The
@@ -598,7 +620,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
 {
     var auth = oauthPassthrough ? "passthrough"
         : keySource.Contains("key_file") ? "key_file" : "key_env";
-    var authFp = oauthPassthrough ? Ledger.Sha256(apiKey) : null;
+    var authFp = oauthPassthrough ? Ledger.Fingerprint(apiKey) : null;
     NativeQuota? upQuota = null;
 
     var inputTokens = routed.EstPromptTokens;

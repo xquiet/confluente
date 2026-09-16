@@ -21,8 +21,8 @@ mitigates but does not eliminate — a local gateway is reachable by every proce
 | S6 | Default shipped token is a publicly known string | `config/gateway.yaml:2` | Low-Medium | **Fixed** (with S1) |
 | S4 | Unauthenticated endpoints (`count_tokens`, `models`, `healthz`) | `Program.cs:64,66,85` | Medium | **Fixed** |
 | S5 | Upstream error bodies relayed verbatim to the client | `Program.cs:283,293,299` | Medium | **Fixed** |
-| S7 | Ledger and key files written/read with no permission check | `Ledger.cs:43`, `Config.cs:338` | Low-Medium | open |
-| S8 | Unsalted SHA-256 of the OAuth bearer persisted to disk | `Ledger.cs:53`, `Program.cs:511` | Low | open |
+| S7 | Ledger and key files written/read with no permission check | `Ledger.cs:43`, `Config.cs:338` | Low-Medium | **Fixed** |
+| S8 | Unsalted SHA-256 of the OAuth bearer persisted to disk | `Ledger.cs:53`, `Program.cs:511` | Low | **Fixed** |
 | S9 | No request rate limiting or concurrency cap | `Program.cs:94` | Low | open |
 
 > **S1, S2, S3 and S6 were fixed on 2026-09-15.** The sections below are kept as
@@ -146,19 +146,30 @@ token the same way, so there is one rule, not two.
 An unreadable or empty `token_file` refuses startup naming the path, rather than silently falling back to the
 inline value — a fallback would turn a typo'd path into a gateway running on the placeholder.
 
-### S7 — File permissions unchecked · Low-Medium
+### S7 — File permissions unchecked · Low-Medium · FIXED
 
 `Directory.CreateDirectory(dir)` and `File.AppendAllText` use the process umask; on a permissive umask the ledger
 (which records model, provider, token counts, costs and the bearer fingerprint) is world-readable. `Keys.Get` reads
 a key file without checking that it is not group/world-readable. Create the ledger directory `0700`, and warn at
 startup when a configured `key_file` has mode bits beyond `0600`.
 
-### S8 — Bearer fingerprint on disk · Low
+**Shipped.** The ledger directory is set `0700` on Linux every startup (owner-only, regardless of umask), which
+shields every file inside it including the rotated ones. At startup the gateway also scans every configured secret
+file — provider `key_file`, model `key_file`, and `token_file` — and warns, naming the path and the `chmod 600`
+command, when one is group/other accessible. Verified live against the real config: five provider keys at `0644`
+produced warnings; the `0600` token file did not.
+
+### S8 — Bearer fingerprint on disk · Low · FIXED
 
 `auth_fp = Ledger.Sha256(apiKey)` writes an unsalted SHA-256 of the live OAuth bearer into `requests.jsonl`.
 Preimage is infeasible against a high-entropy token, so this is not a key-recovery risk; it is a stable
 cross-session identifier in a file with weak permissions (**S7**). Truncate to the first 8 hex characters, or HMAC
 it with a per-install random salt.
+
+**Shipped.** `Ledger.Fingerprint` records only the first 8 hex chars (32 bits) of the SHA-256 — enough to tell two
+sessions apart in the ledger, not a full 256-bit hash of the token. The full `Sha256` remains for its own test
+vector. Combined with **S7**'s `0700` directory, the fingerprint is now both weaker as an identifier and confined to
+the owner.
 
 ### S9 — No rate limiting · Low
 
