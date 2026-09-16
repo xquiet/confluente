@@ -100,7 +100,7 @@ More useful queries are in [Ledger format](../reference/ledger.md#queries).
 5. Confirm the version:
 
     ```sh
-    curl -s http://127.0.0.1:8787/healthz | jq -r .version
+    dotnet run --project src/Confluente -- --version
     ```
 
 Configuration is backward-compatible within a minor series: unknown keys are

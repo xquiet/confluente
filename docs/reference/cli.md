@@ -81,5 +81,5 @@ confluente --version
 ```
 
 `version` and `-V` work too. The version comes from `<Version>` in
-`Confluente.csproj` — the single source of truth, also reported by
-`/healthz`. Releases are tagged `vX.Y.Z` on `master`.
+`Confluente.csproj` — the single source of truth. Releases are tagged `vX.Y.Z`
+on `master`.
