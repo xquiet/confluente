@@ -482,6 +482,14 @@ public sealed class AnthropicNativeClient
         }
     }
 
+    // A malformed SSE event must not break the stream — the relay's contract is
+    // that unparseable data passes through. Returns null on non-JSON input.
+    private static JsonDocument? TryParse(string data)
+    {
+        try { return JsonDocument.Parse(data); }
+        catch (JsonException) { return null; }
+    }
+
     /// <summary>
     /// Streams a Messages response, invoking <paramref name="onEvent"/> with
     /// each rewritten (event name, data) pair.
@@ -538,57 +546,64 @@ public sealed class AnthropicNativeClient
                 if (evt != null && data != null)
                 {
                     var emit = true;
-                    if (evt == "content_block_start")
+                    // Tool-argument repair is only possible when the request
+                    // actually carried tools with an object input_schema. Gate
+                    // the whole buffering path on that: providers with
+                    // repair_tool_input off (deepseek, kimi, qwen) pay no
+                    // per-event parse, and a malformed event passes through
+                    // untouched — the relay's contract — instead of throwing.
+                    if (toolSchemas.Count > 0)
                     {
-                        using var d = JsonDocument.Parse(data);
-                        var root = d.RootElement;
-                        if (toolSchemas.Count > 0 &&
-                            root.TryGetProperty("content_block", out var cb) &&
-                            cb.TryGetProperty("type", out var cbt) && cbt.GetString() == "tool_use")
+                        using var d = TryParse(data);
+                        if (d != null)
                         {
-                            var idx = root.GetProperty("index").GetInt32();
-                            toolBlocks.Add(idx);
-                            toolInput[idx] = new StringBuilder();
-                            toolNames[idx] = cb.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "";
-                        }
-                    }
-                    else if (evt == "content_block_delta")
-                    {
-                        using var d = JsonDocument.Parse(data);
-                        var root = d.RootElement;
-                        if (root.TryGetProperty("index", out var idxEl) && idxEl.ValueKind == JsonValueKind.Number)
-                        {
-                            var idx = idxEl.GetInt32();
-                            if (toolBlocks.Contains(idx) &&
-                                root.TryGetProperty("delta", out var dl) &&
-                                dl.TryGetProperty("type", out var dlt) && dlt.GetString() == "input_json_delta" &&
-                                dl.TryGetProperty("partial_json", out var pj))
+                            var root = d.RootElement;
+                            if (evt == "content_block_start")
                             {
-                                toolInput[idx].Append(pj.GetString());
-                                emit = false;
-                            }
-                        }
-                    }
-                    else if (evt == "content_block_stop")
-                    {
-                        using var d = JsonDocument.Parse(data);
-                        var root = d.RootElement;
-                        if (root.TryGetProperty("index", out var idxEl) && idxEl.ValueKind == JsonValueKind.Number)
-                        {
-                            var idx = idxEl.GetInt32();
-                            if (toolBlocks.Contains(idx))
-                            {
-                                var hasSchema = toolSchemas.TryGetValue(toolNames[idx], out var sc);
-                                var repaired = NativeRelay.RepairToolInput(toolInput[idx].ToString(), hasSchema ? sc : (JsonElement?)null);
-                                await onEvent("content_block_delta", JsonSerializer.Serialize(new
+                                if (root.TryGetProperty("content_block", out var cb) &&
+                                    cb.TryGetProperty("type", out var cbt) && cbt.GetString() == "tool_use")
                                 {
-                                    type = "content_block_delta",
-                                    index = idx,
-                                    delta = new { type = "input_json_delta", partial_json = repaired }
-                                }));
-                                toolBlocks.Remove(idx);
-                                toolInput.Remove(idx);
-                                toolNames.Remove(idx);
+                                    var idx = root.GetProperty("index").GetInt32();
+                                    toolBlocks.Add(idx);
+                                    toolInput[idx] = new StringBuilder();
+                                    toolNames[idx] = cb.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "";
+                                }
+                            }
+                            else if (evt == "content_block_delta")
+                            {
+                                if (root.TryGetProperty("index", out var idxEl) && idxEl.ValueKind == JsonValueKind.Number)
+                                {
+                                    var idx = idxEl.GetInt32();
+                                    if (toolBlocks.Contains(idx) &&
+                                        root.TryGetProperty("delta", out var dl) &&
+                                        dl.TryGetProperty("type", out var dlt) && dlt.GetString() == "input_json_delta" &&
+                                        dl.TryGetProperty("partial_json", out var pj))
+                                    {
+                                        toolInput[idx].Append(pj.GetString());
+                                        emit = false;
+                                    }
+                                }
+                            }
+                            else if (evt == "content_block_stop")
+                            {
+                                if (root.TryGetProperty("index", out var idxEl) && idxEl.ValueKind == JsonValueKind.Number)
+                                {
+                                    var idx = idxEl.GetInt32();
+                                    if (toolBlocks.Contains(idx))
+                                    {
+                                        var hasSchema = toolSchemas.TryGetValue(toolNames[idx], out var sc);
+                                        var repaired = NativeRelay.RepairToolInput(toolInput[idx].ToString(), hasSchema ? sc : (JsonElement?)null);
+                                        await onEvent("content_block_delta", JsonSerializer.Serialize(new
+                                        {
+                                            type = "content_block_delta",
+                                            index = idx,
+                                            delta = new { type = "input_json_delta", partial_json = repaired }
+                                        }));
+                                        toolBlocks.Remove(idx);
+                                        toolInput.Remove(idx);
+                                        toolNames.Remove(idx);
+                                    }
+                                }
                             }
                         }
                     }

@@ -386,4 +386,60 @@ public class NativeRelayTests
         Assert.Contains("\"tool_choice\":{\"type\":\"auto\"}", handler.Captured);
         Assert.Equal("\"auto\"", req.ToolChoice!.Value.GetRawText());  // still the string
     }
+
+    // ---- N1: a malformed content_block_* event must pass through, not throw ----
+
+    private sealed class BodyHandler : HttpMessageHandler
+    {
+        private readonly string _body;
+        public BodyHandler(string body) => _body = body;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(_body, Encoding.UTF8, "text/event-stream")
+            });
+    }
+
+    [Fact]
+    public async Task StreamAsync_MalformedContentBlockDelta_DoesNotThrow()
+    {
+        // Repair is enabled and a tool is present, so the buffering gate is open
+        // and the guarded parse is actually exercised — the relay's contract is
+        // that unparseable data passes through rather than breaking the stream.
+        const string body =
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n" +
+            "event: content_block_delta\ndata: not-json\n\n";
+        var client = new AnthropicNativeClient(new HttpClient(new BodyHandler(body)), "http://stub", "k",
+            stripThinking: false, repairToolInput: true);
+        var req = new AnthropicRequest
+        {
+            Model = "m",
+            MaxTokens = 8,
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } },
+            Tools = new() { new AnthropicTool { Name = "t", InputSchema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { } }) } }
+        };
+        var ex = await Record.ExceptionAsync(async () =>
+            await client.StreamAsync(req, "m", (n, d) => Task.CompletedTask, CancellationToken.None));
+        Assert.Null(ex);
+    }
+
+    [Fact]
+    public async Task StreamAsync_MalformedContentBlockDelta_RepairDisabled_DoesNotThrow()
+    {
+        // The gate path: repair off, no tool schemas, so the parse is skipped
+        // entirely and the malformed delta still passes through.
+        const string body =
+            "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"model\":\"m\",\"content\":[],\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}}\n\n" +
+            "event: content_block_delta\ndata: not-json\n\n";
+        var client = new AnthropicNativeClient(new HttpClient(new BodyHandler(body)), "http://stub", "k");
+        var req = new AnthropicRequest
+        {
+            Model = "m",
+            MaxTokens = 8,
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } }
+        };
+        var ex = await Record.ExceptionAsync(async () =>
+            await client.StreamAsync(req, "m", (n, d) => Task.CompletedTask, CancellationToken.None));
+        Assert.Null(ex);
+    }
 }
