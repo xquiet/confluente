@@ -55,3 +55,7 @@ max_failovers: 4
 # wording like "Insufficient Balance"). Longer than the 429 cooldown —
 # credits do not refill in seconds.
 credit_exhaustion_seconds: 1800
+# Max simultaneous /v1/messages requests; beyond this the gateway answers 429
+# instead of queuing, so a runaway client cannot drive unbounded upstream
+# spend. 0 = no cap.
+max_concurrent_requests: 8

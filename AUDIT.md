@@ -23,7 +23,7 @@ mitigates but does not eliminate — a local gateway is reachable by every proce
 | S5 | Upstream error bodies relayed verbatim to the client | `Program.cs:283,293,299` | Medium | **Fixed** |
 | S7 | Ledger and key files written/read with no permission check | `Ledger.cs:43`, `Config.cs:338` | Low-Medium | **Fixed** |
 | S8 | Unsalted SHA-256 of the OAuth bearer persisted to disk | `Ledger.cs:53`, `Program.cs:511` | Low | **Fixed** |
-| S9 | No request rate limiting or concurrency cap | `Program.cs:94` | Low | open |
+| S9 | No request rate limiting or concurrency cap | `Program.cs:94` | Low | **Fixed** |
 
 > **S1, S2, S3 and S6 were fixed on 2026-09-15.** The sections below are kept as
 > the record of what was wrong and why; each carries a note describing what
@@ -171,11 +171,17 @@ sessions apart in the ledger, not a full 256-bit hash of the token. The full `Sh
 vector. Combined with **S7**'s `0700` directory, the fingerprint is now both weaker as an identifier and confined to
 the owner.
 
-### S9 — No rate limiting · Low
+### S9 — No rate limiting · Low · FIXED
 
 No per-client limit and no concurrency cap on `/v1/messages`. A misbehaving local client (or an authenticated
 attacker) can drive unbounded upstream spend. Add `AddRateLimiter` with a concurrency limiter, and consider a
 configurable daily cost ceiling checked against the ledger.
+
+**Shipped.** A `SemaphoreSlim`-backed middleware caps simultaneous `POST /v1/messages` requests at
+`max_concurrent_requests` (default 8, `0` disables), answering 429 instead of queuing. Verified live: with the cap
+at 2 and four concurrent streaming requests, two returned 200 and two 429, and a sequential request still succeeds.
+The daily cost ceiling remains future work — it needs per-day ledger summation, which is a `/stats`-adjacent feature
+rather than a rate limit.
 
 ---
 
