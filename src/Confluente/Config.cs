@@ -58,6 +58,14 @@ public sealed class GatewaySettings
     public string LedgerDir { get; set; } = "ledger";
 
     /// <summary>
+    /// How many days of rotated ledger files to keep. The current
+    /// <c>requests.jsonl</c> rolls over to <c>requests-YYYY-MM-DD.jsonl</c> at
+    /// midnight UTC; files older than this many days are deleted. <c>0</c>
+    /// disables pruning.
+    /// </summary>
+    public int LedgerRetentionDays { get; set; } = 30;
+
+    /// <summary>
     /// When true, the gateway answers with the routing decision and writes a
     /// ledger entry without calling any backend. No provider key is needed.
     /// </summary>

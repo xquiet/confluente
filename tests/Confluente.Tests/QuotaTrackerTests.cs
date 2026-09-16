@@ -97,6 +97,46 @@ public class QuotaTrackerTests
         Assert.Equal(0, t.CountInWindow("claude-opus-5", T0.AddHours(6)));
     }
 
+    [Fact]
+    public void RebuildFromLedger_ReadsThePreviousDayWhenTheWindowCrossesMidnight()
+    {
+        // The date-skip must be strict: a dated file whose date equals the
+        // cutoff's date can still hold in-window entries (the window reaches
+        // back past midnight), so it must be read, not skipped.
+        var midnight = new DateTime(2026, 8, 31, 1, 0, 0, DateTimeKind.Utc); // cutoff = 08-30 20:00
+        var dir = TempDir();
+        File.WriteAllLines(Path.Combine(dir, "requests-2026-08-30.jsonl"), new[]
+        {
+            $"{{\"ts\":\"{midnight.AddHours(-2):o}\",\"model\":\"claude-opus-5\",\"billing\":\"subscription\"}}" // 08-30 23:00, in window
+        });
+        File.WriteAllLines(Path.Combine(dir, "requests.jsonl"), new[]
+        {
+            $"{{\"ts\":\"{midnight.AddMinutes(-30):o}\",\"model\":\"claude-opus-5\",\"billing\":\"subscription\"}}" // 08-31 00:30, in window
+        });
+        var t = new QuotaTracker(dir, 0, utcNow: midnight);
+        Assert.Equal(2, t.CountInWindow("claude-opus-5", midnight));
+    }
+
+    [Fact]
+    public void RebuildFromLedger_SkipsWholeDatedFilesBeforeTheWindow()
+    {
+        // A dated file strictly older than the cutoff's date cannot hold an
+        // in-window entry, so it is skipped without being read. The observable
+        // result is the same as filtering — nothing old is counted.
+        var now = new DateTime(2026, 8, 31, 12, 0, 0, DateTimeKind.Utc); // cutoff = 08-31 07:00
+        var dir = TempDir();
+        File.WriteAllLines(Path.Combine(dir, "requests-2026-08-29.jsonl"), new[]
+        {
+            $"{{\"ts\":\"{now.AddDays(-2):o}\",\"model\":\"claude-opus-5\",\"billing\":\"subscription\"}}"
+        });
+        File.WriteAllLines(Path.Combine(dir, "requests.jsonl"), new[]
+        {
+            $"{{\"ts\":\"{now.AddMinutes(-10):o}\",\"model\":\"claude-opus-5\",\"billing\":\"subscription\"}}"
+        });
+        var t = new QuotaTracker(dir, 0, utcNow: now);
+        Assert.Equal(1, t.CountInWindow("claude-opus-5", now));
+    }
+
     // ---- C3: the soft filter must reach the router's exclusion set ----
 
     [Fact]
@@ -176,5 +216,108 @@ public class LedgerTests
         Assert.Equal(
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
             Ledger.Sha256("abc"));
+    }
+
+    private static string TempDir()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "confluente-ledger-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        return dir;
+    }
+
+    private static LedgerEntry Entry() => new() { Ts = "t", Model = "m", Provider = "p" };
+
+    [Fact]
+    public void Append_WritesTheCurrentFile()
+    {
+        var dir = TempDir();
+        var now = new DateTime(2026, 9, 16, 12, 0, 0, DateTimeKind.Utc);
+        var ledger = new Ledger(dir, 0, () => now);
+        ledger.Append(Entry());
+        Assert.True(File.Exists(Path.Combine(dir, "requests.jsonl")));
+        Assert.Equal(1, File.ReadLines(Path.Combine(dir, "requests.jsonl")).Count());
+    }
+
+    [Fact]
+    public void Append_RollsOverWhenTheUtcDayChanges()
+    {
+        var dir = TempDir();
+        var now = new DateTime(2026, 9, 15, 23, 0, 0, DateTimeKind.Utc);
+        var ledger = new Ledger(dir, 0, () => now);
+        ledger.Append(Entry());
+
+        // The file's mtime is the real system clock, not the injected fake, so
+        // pin it to the fake clock's prior day — this is what a genuine
+        // midnight rollover sees: a current file last written on the 15th.
+        File.SetLastWriteTimeUtc(Path.Combine(dir, "requests.jsonl"), now);
+
+        now = new DateTime(2026, 9, 16, 0, 30, 0, DateTimeKind.Utc);
+        ledger.Append(Entry());
+
+        var dated = Path.Combine(dir, "requests-2026-09-15.jsonl");
+        var current = Path.Combine(dir, "requests.jsonl");
+        Assert.True(File.Exists(dated), "prior day should be rotated to a dated file");
+        Assert.True(File.Exists(current), "a fresh current file should begin");
+        Assert.Equal(1, File.ReadLines(dated).Count());
+        Assert.Equal(1, File.ReadLines(current).Count());
+    }
+
+    [Fact]
+    public void Prune_DeletesFilesOlderThanRetention()
+    {
+        var dir = TempDir();
+        File.WriteAllText(Path.Combine(dir, "requests-2026-08-01.jsonl"), "{}\n");
+        File.WriteAllText(Path.Combine(dir, "requests-2026-09-14.jsonl"), "{}\n");
+        var now = new DateTime(2026, 9, 16, 12, 0, 0, DateTimeKind.Utc);
+        _ = new Ledger(dir, retentionDays: 7, utcNow: () => now);
+        // 2026-08-01 is 46 days old — gone; 2026-09-14 is 2 days old — kept.
+        Assert.False(File.Exists(Path.Combine(dir, "requests-2026-08-01.jsonl")));
+        Assert.True(File.Exists(Path.Combine(dir, "requests-2026-09-14.jsonl")));
+    }
+
+    [Fact]
+    public void Prune_RetentionZeroKeepsEverything()
+    {
+        var dir = TempDir();
+        File.WriteAllText(Path.Combine(dir, "requests-2020-01-01.jsonl"), "{}\n");
+        _ = new Ledger(dir, retentionDays: 0, utcNow: () => DateTime.UtcNow);
+        Assert.True(File.Exists(Path.Combine(dir, "requests-2020-01-01.jsonl")));
+    }
+
+    [Fact]
+    public void Prune_IgnoresForeignNames()
+    {
+        // Only files matching requests-YYYY-MM-DD.jsonl are pruned; a legacy
+        // monthly file (or anything else) is left alone.
+        var dir = TempDir();
+        File.WriteAllText(Path.Combine(dir, "requests-2026-08.jsonl"), "{}\n");
+        File.WriteAllText(Path.Combine(dir, "not-a-ledger.jsonl"), "{}\n");
+        var now = new DateTime(2026, 9, 16, 12, 0, 0, DateTimeKind.Utc);
+        _ = new Ledger(dir, retentionDays: 7, utcNow: () => now);
+        Assert.True(File.Exists(Path.Combine(dir, "requests-2026-08.jsonl")));
+        Assert.True(File.Exists(Path.Combine(dir, "not-a-ledger.jsonl")));
+    }
+
+    [Fact]
+    public void TryParseDatedName_ParsesOnlyDailyNames()
+    {
+        Assert.True(Ledger.TryParseDatedName("requests-2026-09-15.jsonl", out var d));
+        Assert.Equal(new DateTime(2026, 9, 15), d);
+        Assert.False(Ledger.TryParseDatedName("requests.jsonl", out _));
+        Assert.False(Ledger.TryParseDatedName("requests-2026-08.jsonl", out _));  // legacy monthly
+        Assert.False(Ledger.TryParseDatedName("foreign.jsonl", out _));
+    }
+
+    [Fact]
+    public void FilesNewestFirst_PutsCurrentFirstThenDatesDescending()
+    {
+        var dir = TempDir();
+        File.WriteAllText(Path.Combine(dir, "requests.jsonl"), "{}\n");
+        File.WriteAllText(Path.Combine(dir, "requests-2026-09-15.jsonl"), "{}\n");
+        File.WriteAllText(Path.Combine(dir, "requests-2026-09-14.jsonl"), "{}\n");
+        var files = Ledger.FilesNewestFirst(dir).Select(Path.GetFileName).ToList();
+        Assert.Equal(
+            new[] { "requests.jsonl", "requests-2026-09-15.jsonl", "requests-2026-09-14.jsonl" },
+            files);
     }
 }

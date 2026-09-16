@@ -85,7 +85,7 @@ quietly aging.
 ## Watching spend
 
 ```sh
-jq -s 'map(.cost_est) | add' config/ledger/requests.jsonl
+jq -s 'map(.cost_actual // .cost_est) | add' config/ledger/requests.jsonl
 ```
 
 More useful queries are in [Ledger format](../reference/ledger.md#queries).

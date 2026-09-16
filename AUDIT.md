@@ -425,15 +425,15 @@ the prerequisite, since calibration needs real counts to calibrate against.
 
 | # | Bottleneck | File | Risk | Status |
 |---|---|---|---|---|
-| P1 | Full ledger replayed synchronously at every startup | `QuotaTracker.cs:52` | **High** | **Partly fixed** |
+| P1 | Full ledger replayed synchronously at every startup | `QuotaTracker.cs:52` | **High** | **Fixed** |
 | P2 | Whole request payload serialized + deserialized per attempt | `AnthropicNativeClient.cs:358,429` | **High** | open |
 | P3 | Two filesystem syscalls per request for the `.force` pin | `Program.cs:128` | Medium | open |
 | P4 | `EstimateInputTokens` materializes the entire payload as strings | `Translator.cs:432` | Medium | open |
 | P5 | Ledger append: global lock + open/close/flush per request | `Ledger.cs:43` | Medium | open |
 | P6 | `HttpClient` with an infinite timeout and no connection lifetime | `Program.cs:62` | Medium | open |
-| P7 | `requests.jsonl` never rotates | `Ledger.cs` | Medium | open |
+| P7 | `requests.jsonl` never rotates | `Ledger.cs` | Medium | **Fixed** |
 
-### P1 — Unbounded startup replay · **High** · PARTLY FIXED
+### P1 — Unbounded startup replay · **High** · FIXED
 
 `QuotaTracker`'s constructor reads **every line of every `*.jsonl` file** in the ledger directory, parses each as
 JSON, and keeps every subscription-billed timestamp in memory — with no date filter, even though only the trailing
@@ -441,14 +441,14 @@ JSON, and keeps every subscription-billed timestamp in memory — with no date f
 routine use is hundreds of megabytes parsed synchronously before the listener accepts its first connection. And per
 **C3** the resulting data structure is never read.
 
-**Partly shipped.** The replay now drops out-of-window entries as it reads them, so the *retained* set is bounded by
-the trailing 5 hours instead of by the whole history. The constructor also takes an optional `utcNow`, which the
-tests use to pin the window.
-
-Still open: the replay continues to *read and parse* every line before discarding it, so startup cost remains
-O(file size) even though memory is now O(5 hours). Closing that means reading the newest file backwards and stopping
-at the first out-of-window timestamp — worth doing together with **P7** (rotation), since with daily files the
-newest file is already small and the backwards read becomes a minor refinement rather than the main lever.
+**Shipped, in two stages.** The replay first dropped out-of-window entries as it read them, bounding the *retained*
+set by 5 hours. Now, with **P7**'s daily rotation in place, it walks the files newest-first and skips a dated file
+outright once its date predates the window — rotation names each file for its own UTC day, so a file older than the
+cutoff's date cannot hold an in-window entry, and the first such file ends the whole replay. At most the current
+file and the previous day's are read, so startup is O(one day) rather than O(all history). The date-skip is strict
+(`fileDate < cutoff.Date`), so the boundary case — a window crossing midnight, where yesterday's file still matters
+— is read, and is covered by a test. A legacy monthly `requests-YYYY-MM.jsonl` has no parseable date and is read in
+full rather than skipped.
 
 ### P2 — Double payload copy per attempt · **High**
 
@@ -505,11 +505,17 @@ process.
 connect + response-headers (`HttpCompletionOption.ResponseHeadersRead` already splits this out cleanly), and a
 `SocketsHttpHandler` with `PooledConnectionLifetime = TimeSpan.FromMinutes(5)` and an explicit `ConnectTimeout`.
 
-### P7 — No ledger rotation · Medium
+### P7 — No ledger rotation · Medium · FIXED
 
 `requests.jsonl` grows forever. Drives **P1**, and eventually makes the file unwieldy for any consumer. Roll daily
 (`requests-YYYY-MM-DD.jsonl` — `QuotaTracker` already globs `*.jsonl`, so the reader needs no change) and prune
 beyond a configurable retention.
+
+**Shipped.** The current `requests.jsonl` rolls over to `requests-YYYY-MM-DD.jsonl` on the first append after
+midnight UTC, keyed off the file's last-write time so it survives a restart. Files older than
+`ledger_retention_days` (default 30, `0` = keep) are pruned at startup and on each rollover. The current filename is
+unchanged, so `tail -f` and the existing `.gitignore`/docs keep working; the reader still globs `*.jsonl`, and a
+legacy monthly file is read in full rather than pruned.
 
 ---
 
@@ -558,6 +564,6 @@ correctly (**C8** aside). The wire DTO layer needs nothing.
 2. ~~**C1**/**C2** via **R3** — stability under the concurrency the client actually generates.~~ **Done 2026-09-15.**
 3. ~~**C3** — either wire up the filter or delete the setting and its bookkeeping.~~ **Done 2026-09-15** (wired up).
 4. ~~**R2**, then **D2** and **D1** — make the ledger mean what it says before anything is built on it.~~ **Done 2026-09-16** (with D3, D4 and R4).
-5. **P7**, finishing **P1** — rotate the ledger, then make the replay O(newest file) rather than O(history).
+5. ~~**P7**, finishing **P1** — rotate the ledger, then make the replay O(newest file) rather than O(history).~~ **Done 2026-09-16.**
 6. **C4**, **C5**, **P2**, **P3** — hot-path correctness and cost.
 7. **R1** — once the above have shown exactly which seams the handler needs.

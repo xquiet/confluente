@@ -58,14 +58,22 @@ public sealed class QuotaTracker
     // quota (billing == "subscription" in the ledger).
     private void RebuildFromLedger(string ledgerDir, DateTime now)
     {
-        // Only the trailing window can ever affect a count, so everything
-        // older is parsed and dropped. Keeping it would grow the replay (and
-        // the retained set) with the whole history of the ledger.
+        // Only the trailing window can ever affect a count. Two bounds keep the
+        // replay O(window) instead of O(history): a dated file whose date is
+        // strictly before the cutoff cannot hold an in-window entry (rotation
+        // names each file for its own UTC day), so it is skipped without being
+        // read — and because files come newest-first, the first such file ends
+        // the whole replay. The current requests.jsonl and the previous day's
+        // file are read in full and filtered per line.
         var cutoff = now - Window;
         try
         {
-            foreach (var file in Directory.EnumerateFiles(ledgerDir, "*.jsonl"))
+            foreach (var file in Ledger.FilesNewestFirst(ledgerDir))
             {
+                if (Ledger.TryParseDatedName(Path.GetFileName(file), out var fileDate)
+                    && fileDate < cutoff.Date)
+                    break;
+
                 foreach (var line in File.ReadLines(file))
                 {
                     try

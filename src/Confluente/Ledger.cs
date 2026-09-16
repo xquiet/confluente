@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -143,8 +144,21 @@ public sealed class LedgerEntry
 /// Append-only request ledger: one JSON line per served request, written to
 /// <c>requests.jsonl</c> in the configured ledger directory.
 /// </summary>
+/// <remarks>
+/// <c>requests.jsonl</c> is the <em>current</em> file and always holds today's
+/// entries (UTC). On the first append after midnight it is renamed to
+/// <c>requests-YYYY-MM-DD.jsonl</c> and a fresh current file begins, so the
+/// current file stays small and <see cref="QuotaTracker"/>'s startup replay
+/// can skip whole files by their date. Files older than
+/// <see cref="GatewaySettings.LedgerRetentionDays"/> are pruned at startup and
+/// on each rollover.
+/// </remarks>
 public sealed class Ledger
 {
+    private const string CurrentName = "requests.jsonl";
+    private const string DatedPrefix = "requests-";
+    private const string Extension = ".jsonl";
+
     // snake_case, and nulls written explicitly: a consumer should see
     // "output_tokens": null rather than have to guess why a key is absent.
     private static readonly JsonSerializerOptions LineFormat = new()
@@ -154,26 +168,106 @@ public sealed class Ledger
     };
 
     private readonly string _dir;
+    private readonly int _retentionDays;
+    private readonly Func<DateTime> _utcNow;
     private readonly object _lock = new();
 
     /// <summary>
-    /// Opens the ledger directory, creating it if needed.
+    /// Opens the ledger directory, creating it if needed, and prunes rotated
+    /// files past their retention.
     /// </summary>
     /// <param name="dir">Absolute path of the ledger directory.</param>
-    public Ledger(string dir)
+    /// <param name="retentionDays">
+    /// Days of rotated files to keep; <c>0</c> disables pruning.
+    /// </param>
+    /// <param name="utcNow">Clock override for tests; defaults to <see cref="DateTime.UtcNow"/>.</param>
+    public Ledger(string dir, int retentionDays = 0, Func<DateTime>? utcNow = null)
     {
         _dir = dir;
+        _retentionDays = retentionDays;
+        _utcNow = utcNow ?? (() => DateTime.UtcNow);
         Directory.CreateDirectory(dir);
+        Prune();
     }
 
     /// <summary>
-    /// Serializes <paramref name="entry"/> as one JSON line and appends it.
-    /// Thread-safe.
+    /// Serializes <paramref name="entry"/> as one JSON line and appends it to
+    /// the current file, rotating it to a dated file first when the UTC day
+    /// has rolled over. Thread-safe.
     /// </summary>
     public void Append(LedgerEntry entry)
     {
         lock (_lock)
-            File.AppendAllText(Path.Combine(_dir, "requests.jsonl"), Serialize(entry) + "\n");
+        {
+            Rotate();
+            File.AppendAllText(Path.Combine(_dir, CurrentName), Serialize(entry) + "\n");
+        }
+    }
+
+    // The current file rolls over when its last write fell on a prior UTC day.
+    // The last-write time is what a new entry would collide with, so it is the
+    // correct rollover signal — and unlike a day-of-write field it survives a
+    // restart, since the file on disk records when it was actually written.
+    private void Rotate()
+    {
+        var current = Path.Combine(_dir, CurrentName);
+        if (!File.Exists(current)) return;
+        var lastWrite = File.GetLastWriteTimeUtc(current);
+        var day = Day(lastWrite);
+        var today = Day(_utcNow());
+        if (day == today) return;
+
+        var dated = Path.Combine(_dir, DatedPrefix + day + Extension);
+        if (File.Exists(dated))
+            // A dated file for that day already exists (e.g. a manual rotation
+            // earlier): append rather than clobber.
+            File.AppendAllText(dated, File.ReadAllText(current));
+        else
+            File.Move(current, dated);
+        Prune();
+    }
+
+    private void Prune()
+    {
+        if (_retentionDays <= 0) return;
+        var cutoff = _utcNow().Date.AddDays(-_retentionDays);
+        foreach (var file in Directory.EnumerateFiles(_dir, DatedPrefix + "*" + Extension))
+        {
+            if (TryParseDatedName(Path.GetFileName(file), out var date) && date < cutoff)
+                File.Delete(file);
+        }
+    }
+
+    private static string Day(DateTime utc) => utc.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    /// <summary>
+    /// The ledger files, newest first: the current <c>requests.jsonl</c>
+    /// followed by dated files in descending order. The current file has no
+    /// date and is always newest; ISO dates sort correctly as strings.
+    /// </summary>
+    public static IEnumerable<string> FilesNewestFirst(string dir)
+    {
+        var current = Path.Combine(dir, CurrentName);
+        if (File.Exists(current)) yield return current;
+        foreach (var file in Directory.EnumerateFiles(dir, DatedPrefix + "*" + Extension)
+                     .OrderByDescending(f => f, StringComparer.Ordinal))
+            yield return file;
+    }
+
+    /// <summary>
+    /// Parses the date out of a <c>requests-YYYY-MM-DD.jsonl</c> file name.
+    /// Returns false for anything else — the current file, a legacy monthly
+    /// <c>requests-YYYY-MM.jsonl</c>, or a foreign name — so callers read it
+    /// in full rather than skip it.
+    /// </summary>
+    public static bool TryParseDatedName(string fileName, out DateTime date)
+    {
+        date = default;
+        if (!fileName.StartsWith(DatedPrefix, StringComparison.Ordinal)
+            || !fileName.EndsWith(Extension, StringComparison.Ordinal))
+            return false;
+        var middle = fileName.Substring(DatedPrefix.Length, fileName.Length - DatedPrefix.Length - Extension.Length);
+        return DateTime.TryParseExact(middle, "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out date);
     }
 
     /// <summary>

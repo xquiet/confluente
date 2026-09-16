@@ -96,7 +96,7 @@ app.Use(async (ctx, next) =>
 var ledgerDir = Path.IsPathRooted(cfg.Gateway.LedgerDir)
     ? cfg.Gateway.LedgerDir
     : Path.GetFullPath(Path.Combine(configDir, cfg.Gateway.LedgerDir));
-var ledger = new Ledger(ledgerDir);
+var ledger = new Ledger(ledgerDir, cfg.Gateway.LedgerRetentionDays);
 var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimit);
 var failureTracker = new FailureTracker(cfg.Gateway.ProviderFailureLimit, cfg.Gateway.ProviderQuarantineSeconds);
 // Only subscription-eligible models can burn subscription quota, so the soft
