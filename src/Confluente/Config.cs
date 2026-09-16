@@ -189,6 +189,16 @@ public sealed class ProviderDef
     /// <c>strip_thinking: false</c>.
     /// </remarks>
     public bool StripThinking { get; set; } = true;
+
+    /// <summary>
+    /// Whether the anthropic-native leg buffers and repairs tool arguments
+    /// (default <c>false</c>). Providers like Z.ai serialize an
+    /// <c>anyOf</c> container as a JSON string (<c>"[\"a\",\"b\"]"</c> for a
+    /// string-or-array field); the repair decodes it back to the container.
+    /// Off by default because it delays tool-argument deltas until the block
+    /// completes — a regression for providers that never mis-encode.
+    /// </summary>
+    public bool RepairToolInput { get; set; }
 }
 
 /// <summary>

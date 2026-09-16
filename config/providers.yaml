@@ -28,6 +28,9 @@ deepseek:
 zai:
   api_base: https://api.z.ai/api/anthropic
   wire: anthropic
+  # Z.ai models JSON-encode an anyOf container into a string field — buffer
+  # and repair tool arguments before relaying them to the client.
+  repair_tool_input: true
   key_env: ZAI_API_KEY
   key_file: ~/.secrets/glm_mga.key
 

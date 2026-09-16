@@ -189,6 +189,99 @@ public static class NativeRelay
             : null;
 
     /// <summary>
+    /// Repairs a tool call's arguments when the model JSON-encoded a container
+    /// (array or object) into a string field whose schema expects that
+    /// container.
+    /// </summary>
+    /// <remarks>
+    /// Z.ai models, faced with an <c>anyOf</c> schema that mixes a scalar and a
+    /// container (<c>string</c> or <c>array</c>), pick the string branch and
+    /// stuff the container into it as JSON text: <c>"[\"a\",\"b\"]"</c> instead
+    /// of <c>["a","b"]</c>. The client asked for a container it can iterate,
+    /// and the JSON-encoded string is the model's intent serialized wrong, so
+    /// the gateway decodes it. Only a string that parses to a container whose
+    /// kind the schema actually permits is touched — a plain string, a number,
+    /// or a string the schema types as string stays byte-for-byte.
+    /// </remarks>
+    /// <param name="inputJson">The serialized tool arguments to repair.</param>
+    /// <param name="schema">The tool's <c>input_schema</c>, or null when the tool sent none.</param>
+    /// <returns>The repaired JSON, or <paramref name="inputJson"/> unchanged.</returns>
+    public static string RepairToolInput(string inputJson, JsonElement? schema)
+    {
+        if (schema is not JsonElement s || s.ValueKind != JsonValueKind.Object ||
+            !s.TryGetProperty("properties", out var props) || props.ValueKind != JsonValueKind.Object)
+            return inputJson;
+
+        JsonDocument? doc = null;
+        try { doc = JsonDocument.Parse(inputJson); }
+        catch (JsonException) { return inputJson; } // empty or malformed — nothing to repair
+
+        using (doc)
+        {
+            if (doc.RootElement.ValueKind != JsonValueKind.Object)
+                return inputJson;
+
+            var changed = false;
+            var outObj = new Dictionary<string, JsonElement>();
+            foreach (var field in doc.RootElement.EnumerateObject())
+            {
+                if (field.Value.ValueKind == JsonValueKind.String &&
+                    props.TryGetProperty(field.Name, out var prop) && prop.ValueKind == JsonValueKind.Object)
+                {
+                    var (array, obj) = ContainerKinds(prop);
+                    if (array || obj)
+                    {
+                        var text = field.Value.GetString() ?? "";
+                        var t = text.TrimStart();
+                        if (t.StartsWith('[') || t.StartsWith('{'))
+                        {
+                            try
+                            {
+                                using var parsed = JsonDocument.Parse(t);
+                                var kind = parsed.RootElement.ValueKind;
+                                if ((kind == JsonValueKind.Array && array) || (kind == JsonValueKind.Object && obj))
+                                {
+                                    outObj[field.Name] = parsed.RootElement.Clone();
+                                    changed = true;
+                                    continue;
+                                }
+                            }
+                            catch (JsonException) { /* not JSON — keep the string */ }
+                        }
+                    }
+                }
+                outObj[field.Name] = field.Value.Clone();
+            }
+            return changed ? JsonSerializer.Serialize(outObj) : inputJson;
+        }
+    }
+
+    // Whether a property schema permits an array and/or an object value,
+    // directly (`type`) or through any `anyOf`/`oneOf`/`allOf` branch.
+    private static (bool Array, bool Object) ContainerKinds(JsonElement prop)
+    {
+        bool array = false, obj = false;
+        void Note(JsonElement el)
+        {
+            if (el.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String)
+            {
+                var v = t.GetString();
+                array |= v == "array";
+                obj |= v == "object";
+            }
+        }
+        Note(prop);
+        foreach (var key in new[] { "anyOf", "oneOf", "allOf" })
+        {
+            if (prop.TryGetProperty(key, out var branches) && branches.ValueKind == JsonValueKind.Array)
+                foreach (var b in branches.EnumerateArray())
+                    if (b.ValueKind == JsonValueKind.Object)
+                        Note(b);
+        }
+        return (array, obj);
+    }
+
+    /// <summary>
     /// Rewrites a string <c>tool_choice</c> into the object form upstream
     /// Anthropic requires. Values already in object form pass through.
     /// </summary>
@@ -304,6 +397,7 @@ public sealed class AnthropicNativeClient
     private readonly string _beta;
     private readonly string _version;
     private readonly bool _stripThinking;
+    private readonly bool _repairToolInput;
 
     /// <summary>Creates a client for one anthropic-wire provider.</summary>
     /// <param name="http">Shared HTTP client; its timeout should be infinite for streaming.</param>
@@ -315,8 +409,12 @@ public sealed class AnthropicNativeClient
     /// relay. True (default) for providers that validate thinking signatures;
     /// false for providers like DeepSeek that require the blocks back.
     /// </param>
+    /// <param name="repairToolInput">
+    /// Whether tool arguments are buffered and repaired for providers that
+    /// JSON-encode <c>anyOf</c> containers into a string field (Z.ai).
+    /// </param>
     public AnthropicNativeClient(HttpClient http, string apiBase, string apiKey,
-        NativeRequestHeaders? headers = null, bool stripThinking = true)
+        NativeRequestHeaders? headers = null, bool stripThinking = true, bool repairToolInput = false)
     {
         _http = http;
         _apiBase = apiBase;
@@ -325,6 +423,7 @@ public sealed class AnthropicNativeClient
         _beta = BetaHeaders.Merge(headers?.Beta);
         _version = string.IsNullOrWhiteSpace(headers?.Version) ? "" : headers.Version;
         _stripThinking = stripThinking;
+        _repairToolInput = repairToolInput;
     }
 
     private void ApplyHeaders(HttpRequestMessage request)
@@ -412,6 +511,19 @@ public sealed class AnthropicNativeClient
         }
         var quota = HarvestQuota(response);
 
+        // Tool argument repair: providers like Z.ai serialize an anyOf
+        // container as a JSON string ("[\"a\",\"b\"]" for a string-or-array
+        // field). Buffer each tool block's input_json_delta fragments and
+        // re-emit the repaired input as a single delta at content_block_stop.
+        var toolSchemas = new Dictionary<string, JsonElement>();
+        if (_repairToolInput && req.Tools is { Count: > 0 })
+            foreach (var t in req.Tools)
+                if (t.InputSchema.ValueKind == JsonValueKind.Object)
+                    toolSchemas[t.Name] = t.InputSchema;
+        var toolBlocks = new HashSet<int>();
+        var toolInput = new Dictionary<int, StringBuilder>();
+        var toolNames = new Dictionary<int, string>();
+
         int? input = null, output = null;
         string? stop = null;
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
@@ -425,13 +537,69 @@ public sealed class AnthropicNativeClient
             {
                 if (evt != null && data != null)
                 {
+                    var emit = true;
+                    if (evt == "content_block_start")
+                    {
+                        using var d = JsonDocument.Parse(data);
+                        var root = d.RootElement;
+                        if (toolSchemas.Count > 0 &&
+                            root.TryGetProperty("content_block", out var cb) &&
+                            cb.TryGetProperty("type", out var cbt) && cbt.GetString() == "tool_use")
+                        {
+                            var idx = root.GetProperty("index").GetInt32();
+                            toolBlocks.Add(idx);
+                            toolInput[idx] = new StringBuilder();
+                            toolNames[idx] = cb.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "";
+                        }
+                    }
+                    else if (evt == "content_block_delta")
+                    {
+                        using var d = JsonDocument.Parse(data);
+                        var root = d.RootElement;
+                        if (root.TryGetProperty("index", out var idxEl) && idxEl.ValueKind == JsonValueKind.Number)
+                        {
+                            var idx = idxEl.GetInt32();
+                            if (toolBlocks.Contains(idx) &&
+                                root.TryGetProperty("delta", out var dl) &&
+                                dl.TryGetProperty("type", out var dlt) && dlt.GetString() == "input_json_delta" &&
+                                dl.TryGetProperty("partial_json", out var pj))
+                            {
+                                toolInput[idx].Append(pj.GetString());
+                                emit = false;
+                            }
+                        }
+                    }
+                    else if (evt == "content_block_stop")
+                    {
+                        using var d = JsonDocument.Parse(data);
+                        var root = d.RootElement;
+                        if (root.TryGetProperty("index", out var idxEl) && idxEl.ValueKind == JsonValueKind.Number)
+                        {
+                            var idx = idxEl.GetInt32();
+                            if (toolBlocks.Contains(idx))
+                            {
+                                var hasSchema = toolSchemas.TryGetValue(toolNames[idx], out var sc);
+                                var repaired = NativeRelay.RepairToolInput(toolInput[idx].ToString(), hasSchema ? sc : (JsonElement?)null);
+                                await onEvent("content_block_delta", JsonSerializer.Serialize(new
+                                {
+                                    type = "content_block_delta",
+                                    index = idx,
+                                    delta = new { type = "input_json_delta", partial_json = repaired }
+                                }));
+                                toolBlocks.Remove(idx);
+                                toolInput.Remove(idx);
+                                toolNames.Remove(idx);
+                            }
+                        }
+                    }
+
                     var r = NativeRelay.RewriteEvent(evt, data, modelId);
                     // Z.ai reports 0 in message_start and the real counts in
                     // message_delta — treat 0 as "not yet known".
                     if (r.Input is int i && i > 0) input = i;
                     if (r.Output is int o && o > 0) output = o;
                     stop ??= r.StopReason;
-                    await onEvent(evt, r.Data);
+                    if (emit) await onEvent(evt, r.Data);
                 }
                 evt = null;
                 data = null;
