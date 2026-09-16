@@ -15,6 +15,10 @@ token_file: ~/.secrets/confluente.key
 token: local-only-token
 default_model: auto
 ledger_dir: ledger
+# Days of rotated ledger files to keep. requests.jsonl rolls over to
+# requests-YYYY-MM-DD.jsonl at midnight UTC; files older than this are
+# deleted at startup and on each rollover. 0 = never prune.
+ledger_retention_days: 30
 dry_run: false
 price_ttl_days: 7
 # Auth modes: static | subscription | both. EVERY mode requires the token

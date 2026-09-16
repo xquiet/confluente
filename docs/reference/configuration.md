@@ -49,8 +49,13 @@ Global pin used when no `.force` file exists. `auto` (default) runs the two
 drivers; any registry id forces that model.
 
 ### `ledger_dir`
-Where `requests.jsonl` is written. Relative to the config directory, so
+Where the request log is written. Relative to the config directory, so
 `ledger` means `config/ledger` no matter how the gateway was launched.
+
+### `ledger_retention_days`
+Days of rotated ledger files to keep. The current `requests.jsonl` rolls over
+to `requests-YYYY-MM-DD.jsonl` at midnight UTC; older files are deleted at
+startup and on each rollover. `0` never prunes. Default `30`.
 
 ### `dry_run`
 When `true`, the gateway answers with its routing decision and writes a ledger

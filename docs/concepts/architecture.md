@@ -104,8 +104,9 @@ Almost none, and none of it is authoritative:
 - `config/prices.json` — the fetched price store, rewritten by
   `prices update`.
 - `config/.force` — the global model pin, read per request.
-- `config/ledger/requests.jsonl` — the append-only request log. The quota
-  tracker replays it on startup so a restart does not forget what the
-  subscription has already spent.
+- `config/ledger/requests.jsonl` — the append-only request log, rolled over
+  to `requests-YYYY-MM-DD.jsonl` daily. The quota tracker replays it on
+  startup so a restart does not forget what the subscription has already
+  spent.
 
 Everything else lives in memory for the lifetime of a request.

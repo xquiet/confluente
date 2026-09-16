@@ -54,7 +54,7 @@ actually running first.
 Every request appends one JSON line to `config/ledger/requests.jsonl`:
 
 ```sh
-tail -f config/ledger/requests.jsonl | jq -c '{model, reason, cost_est, input_tokens}'
+tail -f config/ledger/requests.jsonl | jq -c '{model, reason, cost_actual, input_tokens}'
 ```
 
 ```json

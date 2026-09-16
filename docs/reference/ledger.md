@@ -4,28 +4,32 @@ Every served request appends one JSON object, one line, to
 `<ledger_dir>/requests.jsonl`. Append-only; the gateway never rewrites it.
 
 ```json
-{"ts":"2026-09-08T14:22:31.4471820Z","model":"deepseek-v4-flash","provider":"deepseek",
+{"schema":1,"ts":"2026-09-08T14:22:31.4471820Z","model":"deepseek-v4-flash","provider":"deepseek",
  "reason":"cheapest","classifier":false,"billing":"usage","auth":"key_file",
- "auth_fp":null,"input_tokens":892,"output_tokens":247,"cost_est":0.000522,
- "price_tier":"off-peak","failovers":[],"unified_5h_utilization":null,
- "unified_7d_utilization":null,"unified_overage_status":null,"latency_ms":3841}
+ "auth_fp":null,"input_tokens":892,"output_tokens":247,"tokens_estimated":false,
+ "cost_est":0.000522,"cost_actual":0.000514,"price_tier":"off-peak","failovers":[],
+ "unified_5h_utilization":null,"unified_7d_utilization":null,"unified_overage_status":null,
+ "latency_ms":3841}
 ```
 
 ## Fields
 
 | Field | Type | Meaning |
 |---|---|---|
+| `schema` | int | Row schema version; bump when a field changes meaning |
 | `ts` | string | Round-trip UTC timestamp of completion |
 | `model` | string | Registry id actually used |
 | `provider` | string | Provider that served it |
-| `reason` | string | `cheapest`, `forced`, or `dry-run:<reason>` |
+| `reason` | string | `cheapest`, `forced`, `forced-failover`, or `dry-run:<reason>` |
 | `classifier` | bool | Whether this was a permission-classifier request |
 | `billing` | string | `subscription` or `usage` |
-| `auth` | string | `key_file`, `key_env`, or `passthrough` |
+| `auth` | string? | `key_file`, `key_env`, or `passthrough`; null on dry-run |
 | `auth_fp` | string? | SHA-256 of the passthrough bearer; null otherwise |
 | `input_tokens` | int | Upstream's count when reported, else the estimate |
-| `output_tokens` | int | Upstream's count; `0` when never reported |
-| `cost_est` | number | Estimated USD; `0.0` for subscription-billed |
+| `output_tokens` | int? | Upstream's count; `null` when never reported |
+| `tokens_estimated` | bool | True when `input_tokens` is the estimate, not a measured count |
+| `cost_est` | number | Estimated USD, priced on the `max_tokens` ceiling |
+| `cost_actual` | number? | Real USD at the measured token counts; `null` when no usage arrived; `0.0` for subscription-billed |
 | `price_tier` | string | `flat`, `peak`, or `off-peak` |
 | `failovers` | array | Model ids abandoned after a 429 before this one served |
 | `unified_5h_utilization` | string? | Anthropic subscription header |
@@ -33,15 +37,16 @@ Every served request appends one JSON object, one line, to
 | `unified_overage_status` | string? | Anthropic subscription header |
 | `latency_ms` | int | Wall time from request arrival to completion |
 
-Dry-run entries carry `reason` prefixed `dry-run:` and omit the auth fields —
-no key was resolved.
+Dry-run entries carry `reason` prefixed `dry-run:`, set `auth`/`auth_fp` to null
+(no key was resolved), and leave `cost_actual` null.
 
-!!! warning "Not a billing record"
-    `cost_est` is an estimate: computed from an estimated prompt size and the
-    *requested* `max_tokens` rather than tokens actually generated. It runs
-    high on output. `input_tokens` and `output_tokens` are the trustworthy
-    numbers whenever the upstream reported them. Reconciling the two is the M2
-    work.
+`cost_est` is what the router *decided* on, before the call: estimated prompt
+tokens at the requested `max_tokens`. `cost_actual` is what *happened*, priced
+from the harvested token counts at the same tier. For usage-billed requests the
+two differ by however far the real output fell short of `max_tokens` (or, on
+OpenAI-wire providers whose real prompt count exceeds the estimate, by more).
+Sum `cost_actual`, not `cost_est`, for real spend; `cost_actual` being `null`
+means the upstream reported no usage at all, not that the call was free.
 
 ## Security
 
@@ -58,7 +63,7 @@ Spend by model:
 
 ```sh
 jq -s 'group_by(.model)[] | {model: .[0].model, n: length,
-       usd: (map(.cost_est) | add | .*1000000 | round / 1000000)}' \
+       usd: (map(.cost_actual // .cost_est) | add | .*1000000 | round / 1000000)}' \
   config/ledger/requests.jsonl
 ```
 
@@ -92,10 +97,14 @@ jq -c 'select(.price_tier=="peak") | {ts, model, cost_est}' \
 
 ## Startup replay
 
-The quota tracker reads every `*.jsonl` in the ledger directory at startup,
-counting entries with `billing: "subscription"` into their rolling five-hour
-windows. A restart therefore does not forget what the subscription has already
-spent.
+The quota tracker reads the ledger directory at startup, counting entries with
+`billing: "subscription"` into their rolling five-hour windows. A restart
+therefore does not forget what the subscription has already spent.
+
+The replay is bounded by the window, not by history: it walks files newest-first
+and skips a dated file outright once its date predates the window, because
+rotation names each file for its own UTC day. At most the current file and the
+previous day's are read in full.
 
 Entries without a `billing` field predate subscription support and were
 usage-billed; they are skipped. Corrupt lines are skipped individually, so a
@@ -103,13 +112,15 @@ truncated write cannot stop the gateway from starting.
 
 ## Rotation
 
-There is none. `requests.jsonl` grows without bound. Rotating it is safe —
-the tracker reads every `*.jsonl` in the directory, so a rotated
-`requests-2026-08.jsonl` alongside it is still counted:
+`requests.jsonl` holds today's entries only (UTC). On the first append after
+midnight it is renamed to `requests-YYYY-MM-DD.jsonl` and a fresh current file
+begins, so the current file stays small and readers can date whole files. Files
+older than `ledger_retention_days` (default 30) are deleted at startup and on
+each rollover; set it to `0` to keep everything.
 
-```sh
-mv config/ledger/requests.jsonl "config/ledger/requests-$(date +%Y-%m).jsonl"
-```
+The tracker reads every `requests*.jsonl` in the directory, so rotating is safe.
+A legacy monthly file from the old manual procedure — `requests-2026-08.jsonl` —
+is still read in full.
 
 Compressed files are not read. Compress only what is older than the five-hour
 window, which is to say: anything from yesterday.
