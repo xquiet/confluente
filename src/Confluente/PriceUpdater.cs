@@ -24,6 +24,14 @@ public static class PriceUpdater
 
     private static string StripTags(string html) => Regex.Replace(html, "<[^>]+>", " ");
 
+    /// <summary>Parses a "$X.XX" cell, or "Free" as zero; null when the cell has no price.</summary>
+    private static double? Dollar(string cell)
+    {
+        if (cell == "Free") return 0;
+        var m = Regex.Match(cell, @"\$([0-9.]+)");
+        return m.Success ? P(m.Groups[1].Value) : null;
+    }
+
     /// <summary>
     /// Fetches DeepSeek prices from
     /// <c>api-docs.deepseek.com/quick_start/pricing/</c>.
@@ -97,40 +105,36 @@ public static class PriceUpdater
     /// Fetches Z.ai (GLM) prices from <c>docs.z.ai/guides/overview/pricing</c>.
     /// </summary>
     /// <remarks>
-    /// One row per model: Model | Input | Cached | storage | Output, where a
-    /// live promotion renders each price twice (struck standard, then promo).
-    /// Six dollar values therefore mean a promotion is running and the 2nd,
-    /// 4th and 6th bill; three mean standard pricing. The promo end date is
-    /// parsed from the surrounding prose into
-    /// <see cref="PriceDef.PromoUntil"/>.
+    /// Columns are Model | Input | Cached Input | Cached Input Storage |
+    /// Output; the storage column is ignored. Free tiers render the word
+    /// <c>Free</c> (parsed as zero); a cached-input cell of <c>-</c> yields no
+    /// cache price. The image/audio/video/agent tables use two-column
+    /// per-use pricing and are skipped by the five-column shape.
+    /// <c>GLM-OCR</c> is a five-column row but an OCR model, not a chat model
+    /// — excluded. Model names map to registry ids by lower-casing, so a
+    /// newly published model is picked up automatically.
     /// </remarks>
     public static async Task<Dictionary<string, PriceDef>> FetchZaiAsync(HttpClient http, CancellationToken ct)
     {
         var html = await http.GetStringAsync("https://docs.z.ai/guides/overview/pricing", ct);
-        var flat = Regex.Replace(html, "\\s+", " ");
-        var targets = new Dictionary<string, string>
-        {
-            ["GLM-5.3"] = "glm-5.3",
-            ["GLM-5.3-Flash"] = "glm-5.3-flash",
-            ["GLM-4.6V"] = "glm-4.6v"
-        };
-        var promoDate = DateTime.TryParseExact(
-            Regex.Match(flat, @"ends at 24:00 on ([A-Za-z]+ \d{1,2}, \d{4})").Groups[1].Value,
-            "MMMM d, yyyy", CultureInfo.InvariantCulture, DateTimeStyles.None, out var pd)
-            ? pd.ToString("yyyy-MM-dd") : null;
 
         var result = new Dictionary<string, PriceDef>();
-        foreach (Match row in Regex.Matches(flat, "<tr[^>]*>(.*?)</tr>"))
+        foreach (Match row in Regex.Matches(html, @"<tr[^>]*>(.*?)</tr>"))
         {
-            var text = StripTags(row.Groups[1].Value);
-            // StripTags joins cells with spaces: the first token is the model name
-            var name = Regex.Match(text.TrimStart(), @"^([^\s$]+)").Groups[1].Value;
-            if (!targets.TryGetValue(name, out var id)) continue;
-            var vals = Regex.Matches(text, @"\$\s*([0-9.]+)").Select(m => P(m.Groups[1].Value)).ToArray();
-            if (vals.Length == 6) // promo live: std, promo, std, promo, std, promo
-                result[id] = new PriceDef { CostIn = vals[1], CostOut = vals[5], CacheHitIn = vals[3], PromoUntil = promoDate };
-            else if (vals.Length == 3)
-                result[id] = new PriceDef { CostIn = vals[0], CostOut = vals[2], CacheHitIn = vals[1] };
+            var cells = Regex.Matches(row.Groups[1].Value, @"<td[^>]*>(.*?)</td>")
+                .Select(m => StripTags(m.Groups[1].Value).Trim()).ToArray();
+            if (cells.Length < 5 || cells[0] == "Model") continue;
+            var id = cells[0].ToLowerInvariant();
+            if (!id.StartsWith("glm-") || id == "glm-ocr") continue;
+            var costIn = Dollar(cells[1]);
+            var costOut = Dollar(cells[4]);
+            if (costIn is null && costOut is null) continue;
+            result[id] = new PriceDef
+            {
+                CostIn = costIn ?? 0,
+                CostOut = costOut ?? 0,
+                CacheHitIn = Dollar(cells[2])
+            };
         }
         return result;
     }
