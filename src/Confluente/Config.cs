@@ -300,12 +300,15 @@ public sealed class ModelDef
     /// against the live endpoints:
     /// <list type="bullet">
     /// <item><description><c>flexible</c> (default) — accepts enabled or
-    /// disabled.</description></item>
-    /// <item><description><c>always_on</c> — rejects <c>thinking:disabled</c>
-    /// with a 400; classifier requests get an enabled fixed budget and a
+    /// disabled and respects disabled.</description></item>
+    /// <item><description><c>always_on</c> — the model engages thinking even
+    /// when told disabled. Z.ai removed its 400 in Sep 2026: it now answers
+    /// <c>thinking:disabled</c> with a 200 but still emits a thinking block.
+    /// Classifier requests get an enabled fixed budget and a
     /// <c>max_tokens</c> raise so the verdict has room after
     /// thinking.</description></item>
-    /// <item><description><c>requires_on</c> — same rejection, same classifier
+    /// <item><description><c>requires_on</c> — still rejects
+    /// <c>thinking:disabled</c> with a 400 (Kimi); same classifier
     /// treatment.</description></item>
     /// </list>
     /// </summary>

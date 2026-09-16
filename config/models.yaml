@@ -9,13 +9,15 @@
 # fixture-tested against the real APIs (spec §4.2).
 #
 # thinking: how the model handles the Anthropic `thinking` parameter on the
-# anthropic wire (verified live against the endpoints, 2026-08-30):
-#   flexible    (default) accepts enabled or disabled
-#   always_on   rejects thinking:disabled with a 400 — the gateway overrides
+# anthropic wire (verified live against the endpoints, 2026-09-16):
+#   flexible    (default) accepts enabled or disabled and respects disabled
+#   always_on   the model engages thinking even when told disabled. Z.ai
+#               removed its 400 in Sep 2026 — thinking:disabled now answers
+#               200 but still emits a thinking block. The gateway overrides
 #               classifier requests with an enabled budget and raises
-#               max_tokens so the verdict fits after thinking
-#   requires_on rejects thinking:disabled with a 400 (same classifier
-#               treatment as always_on)
+#               max_tokens so the verdict fits after thinking.
+#   requires_on still rejects thinking:disabled with a 400 (Kimi); same
+#               classifier treatment as always_on
 # The openai wire doesn't map thinking, so the field only matters for the
 # anthropic-leg providers (deepseek, zai, kimi, qwen).
 #
@@ -63,9 +65,14 @@
       - { start: 1, end: 4, days: weekdays }
       - { start: 6, end: 10, days: weekdays }
 
-# Z.ai — flat pricing, no time windows. GLM 5.x rejects thinking:disabled
-# with a 400 (error 1210, "This model always engages in thinking"); glm-4.6v
-# accepts it (verified live).
+# Z.ai — flat pricing, no time windows. Live-verified 2026-09-16 on the
+# anthropic leg: every GLM chat model now answers thinking:disabled with a
+# 200, but all except glm-4-32b still emit a thinking block regardless — so
+# they are always_on. tool_choice any is accepted by every probed model, but
+# the cheap/flash models keep tool-use:basic conservatively (complex-schema
+# and verdict reliability not separately proven). The free tiers
+# (glm-4.7-flash, glm-4.5-flash, glm-4.6v-flash) return 529 — unavailable on
+# the anthropic leg.
 - id: glm-5.3
   provider: zai
   context: 1000000
@@ -92,23 +99,24 @@
   provider: zai
   context: 128000
   caps: [tool-use:basic, vision, thinking]
+  thinking: always_on
   prices:
     cost_in: 0.30
     cost_out: 0.90
     cache_hit_in: 0.05
 
-# Z.ai additions (2026-09-16) — PROVISIONAL. Prices are from the published
-# pricing page; context is from the per-model guide; thinking/caps are
-# inferred from the chat-completion doc's thinking table, NOT yet verified
-# live against the anthropic endpoint (the original entries were). Treat as
-# seeds: `dotnet run -- prices update` refreshes prices, and a live pass
-# should confirm each `thinking` value before these carry production traffic.
-# Free tiers are registered disabled:true — a zero price would win the cost
-# driver every time and hijack auto-routing.
+# Z.ai additions (2026-09-16). Prices are from the published pricing page;
+# context from the per-model guide. thinking was live-verified on the
+# anthropic leg (see the section note above). tool-use tiers are conservative
+# — every probed model accepts tool_choice any, but the flash/air models stay
+# basic until complex-schema and verdict reliability are proven. Free tiers
+# are registered disabled:true — a zero price would win the cost driver every
+# time and hijack auto-routing, and they return 529 on the anthropic leg.
 - id: glm-5.2
   provider: zai
   context: 1000000
   caps: [tool-use:reliable, thinking, coding]
+  thinking: always_on
   prices:
     cost_in: 1.40
     cost_out: 4.40
@@ -118,6 +126,7 @@
   provider: zai
   context: 200000
   caps: [tool-use:reliable, thinking, coding]
+  thinking: always_on
   prices:
     cost_in: 1.40
     cost_out: 4.40
@@ -127,6 +136,7 @@
   provider: zai
   context: 200000
   caps: [tool-use:reliable, thinking, coding]
+  thinking: always_on
   prices:
     cost_in: 1.00
     cost_out: 3.20
@@ -158,6 +168,7 @@
   caps: [tool-use:basic, thinking, speed:fast]
   thinking: always_on
   # Free tier: zero price would always win the cost driver — pin-only.
+  # Returns 529 on the anthropic leg — effectively unavailable.
   disabled: true
   prices:
     cost_in: 0.0
@@ -167,6 +178,7 @@
   provider: zai
   context: 200000
   caps: [tool-use:reliable, thinking, coding]
+  thinking: always_on
   prices:
     cost_in: 0.60
     cost_out: 2.20
@@ -176,6 +188,7 @@
   provider: zai
   context: 128000
   caps: [tool-use:reliable, thinking]
+  thinking: always_on
   prices:
     cost_in: 0.60
     cost_out: 2.20
@@ -185,6 +198,7 @@
   provider: zai
   context: 128000
   caps: [tool-use:reliable, thinking, coding]
+  thinking: always_on
   prices:
     cost_in: 2.20
     cost_out: 8.90
@@ -194,6 +208,7 @@
   provider: zai
   context: 128000
   caps: [tool-use:basic, thinking, speed:fast]
+  thinking: always_on
   prices:
     cost_in: 0.20
     cost_out: 1.10
@@ -203,6 +218,7 @@
   provider: zai
   context: 128000
   caps: [tool-use:basic, thinking]
+  thinking: always_on
   prices:
     cost_in: 1.10
     cost_out: 4.50
@@ -212,7 +228,7 @@
   provider: zai
   context: 128000
   caps: [tool-use:basic, speed:fast]
-  # Free tier: pin-only.
+  # Free tier: pin-only. Returns 529 on the anthropic leg.
   disabled: true
   prices:
     cost_in: 0.0
@@ -232,6 +248,7 @@
   provider: zai
   context: 128000
   caps: [tool-use:basic, vision, speed:fast]
+  thinking: always_on
   prices:
     cost_in: 0.04
     cost_out: 0.40
@@ -241,7 +258,7 @@
   provider: zai
   context: 128000
   caps: [tool-use:basic, vision, speed:fast]
-  # Free tier: pin-only.
+  # Free tier: pin-only. Returns 529 on the anthropic leg.
   disabled: true
   prices:
     cost_in: 0.0

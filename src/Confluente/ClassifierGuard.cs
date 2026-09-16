@@ -44,18 +44,20 @@ public static class ClassifierGuard
     public const int ClassifierVerdictHeadroom = 1024;
 
     /// <summary>
-    /// Rewrites <c>thinking</c> and <c>max_tokens</c> for models that reject
-    /// the client's classifier defaults (thinking disabled,
-    /// <c>max_tokens</c> 64 on stage 1).
+    /// Rewrites <c>thinking</c> and <c>max_tokens</c> for models that engage
+    /// thinking no matter what, so the client's classifier defaults
+    /// (thinking disabled, <c>max_tokens</c> 64 on stage 1) cannot starve the
+    /// verdict of output room.
     /// </summary>
     /// <remarks>
-    /// Models marked <c>always_on</c> (Z.ai GLM, error 1210) or
-    /// <c>requires_on</c> (Kimi K2.7/K2.6, error 400) get thinking enabled with
-    /// a fixed budget, and <c>max_tokens</c> raised above that budget so the
-    /// verdict has room after thinking — stage 1's 64 would otherwise end the
-    /// stream mid-think. A request that already enabled thinking keeps its own
-    /// budget. The <c>openai</c> wire does not map thinking, so it passes
-    /// through untouched.
+    /// Models marked <c>always_on</c> (Z.ai GLM — since Sep 2026 a 200 with a
+    /// thinking block, previously error 1210) or <c>requires_on</c> (Kimi
+    /// K2.7/K2.6, error 400) get thinking enabled with a fixed budget, and
+    /// <c>max_tokens</c> raised above that budget so the verdict has room
+    /// after thinking — stage 1's 64 would otherwise end the stream mid-think.
+    /// A request that already enabled thinking keeps its own budget. The
+    /// <c>openai</c> wire does not map thinking, so it passes through
+    /// untouched.
     /// <para>
     /// The result is a <em>copy</em> when anything changes, and the caller's
     /// request otherwise: the caller replays the same request on a failover
