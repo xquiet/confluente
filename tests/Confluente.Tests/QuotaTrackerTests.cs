@@ -263,6 +263,35 @@ public class LedgerTests
     }
 
     [Fact]
+    public void Append_MergeBranch_DoesNotDuplicateWhenDatedExists()
+    {
+        // The merge branch (a dated file for the current day already exists,
+        // e.g. after the operator's old manual rotation) must move the current
+        // file's content into the dated file and remove it — otherwise every
+        // line lives in both files and the quota replay double-counts it.
+        var dir = TempDir();
+        var now = new DateTime(2026, 9, 15, 10, 0, 0, DateTimeKind.Utc);
+        var ledger = new Ledger(dir, 0, () => now);
+        LedgerEntry E(string ts) => new() { Ts = ts, Model = "m", Provider = "p" };
+
+        ledger.Append(E("15a"));
+
+        // Operator runs the old manual rotation mid-day.
+        File.Move(Path.Combine(dir, "requests.jsonl"), Path.Combine(dir, "requests-2026-09-15.jsonl"));
+
+        ledger.Append(E("15b")); // same day: a fresh current begins
+        File.SetLastWriteTimeUtc(Path.Combine(dir, "requests.jsonl"), now); // pin mtime to the fake day
+
+        now = new DateTime(2026, 9, 16, 8, 0, 0, DateTimeKind.Utc);
+        ledger.Append(E("16a"));
+
+        var dated = File.ReadAllLines(Path.Combine(dir, "requests-2026-09-15.jsonl"));
+        var current = File.ReadAllLines(Path.Combine(dir, "requests.jsonl"));
+        Assert.Equal(new[] { Ledger.Serialize(E("15a")), Ledger.Serialize(E("15b")) }, dated);
+        Assert.Equal(new[] { Ledger.Serialize(E("16a")) }, current);
+    }
+
+    [Fact]
     public void Prune_DeletesFilesOlderThanRetention()
     {
         var dir = TempDir();
