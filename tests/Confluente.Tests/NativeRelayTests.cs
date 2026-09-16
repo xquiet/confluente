@@ -137,6 +137,168 @@ public class NativeRelayTests
         Assert.Single(clean.Messages[0].Content.EnumerateArray()); // unchanged
     }
 
+    [Fact]
+    public void RepairToolInput_DecodesJsonEncodedArray_WhenSchemaPermitsArray()
+    {
+        var schema = JsonSerializer.SerializeToElement(new
+        {
+            type = "object",
+            properties = new
+            {
+                value = new { anyOf = new object[] { new { type = "string" }, new { type = "array", items = new { type = "string" } } } },
+                mode = new { type = "string" }
+            }
+        });
+        // The model picked the string branch and JSON-encoded the array.
+        var repaired = NativeRelay.RepairToolInput(
+            "{\"mode\":\"fuzzy\",\"value\":\"[\\\"alpha\\\",\\\"beta\\\"]\"}", schema);
+
+        using var doc = JsonDocument.Parse(repaired);
+        var value = doc.RootElement.GetProperty("value");
+        Assert.Equal(JsonValueKind.Array, value.ValueKind);
+        Assert.Equal("alpha", value[0].GetString());
+        Assert.Equal("beta", value[1].GetString());
+        Assert.Equal("fuzzy", doc.RootElement.GetProperty("mode").GetString()); // untouched field
+    }
+
+    [Fact]
+    public void RepairToolInput_LeavesString_WhenSchemaIsStringOnly()
+    {
+        // A field typed plain string must stay a string even when its value
+        // happens to look like JSON.
+        var schema = JsonSerializer.SerializeToElement(new
+        {
+            type = "object",
+            properties = new { value = new { type = "string" } }
+        });
+        var input = "{\"value\":\"[\\\"alpha\\\"]\"}";
+        Assert.Equal(input, NativeRelay.RepairToolInput(input, schema));
+    }
+
+    [Fact]
+    public void RepairToolInput_LeavesNonJsonString_WhenSchemaPermitsArray()
+    {
+        // A comma-joined string is not JSON — keep it, don't guess.
+        var schema = JsonSerializer.SerializeToElement(new
+        {
+            type = "object",
+            properties = new { value = new { anyOf = new object[] { new { type = "string" }, new { type = "array" } } } }
+        });
+        var input = "{\"value\":\"alpha, beta, gamma\"}";
+        Assert.Equal(input, NativeRelay.RepairToolInput(input, schema));
+    }
+
+    [Fact]
+    public void RepairToolInput_LeavesAlreadyArray_AndDecodesObject()
+    {
+        var schema = JsonSerializer.SerializeToElement(new
+        {
+            type = "object",
+            properties = new
+            {
+                list = new { type = "array", items = new { type = "string" } },
+                opts = new { anyOf = new object[] { new { type = "string" }, new { type = "object" } } }
+            }
+        });
+        // list already an array (no-op); opts a JSON-encoded object (decode).
+        var repaired = NativeRelay.RepairToolInput(
+            "{\"list\":[\"a\"],\"opts\":\"{\\\"k\\\":1}\"}", schema);
+        using var doc = JsonDocument.Parse(repaired);
+        Assert.Equal(JsonValueKind.Array, doc.RootElement.GetProperty("list").ValueKind);
+        var opts = doc.RootElement.GetProperty("opts");
+        Assert.Equal(JsonValueKind.Object, opts.ValueKind);
+        Assert.Equal(1, opts.GetProperty("k").GetInt32());
+    }
+
+    [Fact]
+    public void RepairToolInput_NoSchema_ReturnsUnchanged()
+    {
+        var input = "{\"value\":\"[\\\"alpha\\\"]\"}";
+        Assert.Equal(input, NativeRelay.RepairToolInput(input, null));
+        Assert.Equal(input, NativeRelay.RepairToolInput(input, JsonSerializer.SerializeToElement(new { })));
+    }
+
+    [Fact]
+    public void RepairToolInput_EmptyOrMalformedInput_ReturnsUnchanged()
+    {
+        // A no-argument tool call streams no input_json_delta; the buffered
+        // input is empty and must not throw.
+        var schema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { } });
+        Assert.Equal("", NativeRelay.RepairToolInput("", schema));
+        Assert.Equal("{not json", NativeRelay.RepairToolInput("{not json", schema));
+    }
+
+    [Fact]
+    public async Task StreamAsync_BuffersToolInput_AndRepairsJsonEncodedArray()
+    {
+        // The model streams a JSON-string-encoded array for a string-or-array
+        // field. StreamAsync must buffer the fragments and re-emit the repaired
+        // array as a single delta before content_block_stop.
+        var partial = "{\"value\":\"[\\\"alpha\\\",\\\"beta\\\"]\"}";
+        var sse =
+            "event: content_block_start\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "content_block_start", index = 1, content_block = new { type = "tool_use", id = "c1", name = "set_filter", input = new { } } }) + "\n\n" +
+            "event: content_block_delta\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "content_block_delta", index = 1, delta = new { type = "input_json_delta", partial_json = partial } }) + "\n\n" +
+            "event: content_block_stop\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "content_block_stop", index = 1 }) + "\n\n" +
+            "event: message_delta\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "message_delta", delta = new { stop_reason = "tool_use" }, usage = new { output_tokens = 1 } }) + "\n\n";
+
+        var client = new AnthropicNativeClient(new HttpClient(new SseHandler(sse)), "http://stub", "k", repairToolInput: true);
+        var req = new AnthropicRequest
+        {
+            Model = "glm-5.3",
+            MaxTokens = 512,
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("go") } },
+            Tools = new()
+            {
+                new AnthropicTool
+                {
+                    Name = "set_filter",
+                    InputSchema = JsonSerializer.SerializeToElement(new
+                    {
+                        type = "object",
+                        properties = new { value = new { anyOf = new object[] { new { type = "string" }, new { type = "array", items = new { type = "string" } } } } }
+                    })
+                }
+            }
+        };
+
+        var deltas = new List<string>();
+        var (_, _, stop, _) = await client.StreamAsync(req, "glm-5.3", (n, d) =>
+        {
+            if (n == "content_block_delta")
+            {
+                using var doc = JsonDocument.Parse(d);
+                var delta = doc.RootElement.GetProperty("delta");
+                if (delta.TryGetProperty("partial_json", out var pj))
+                    deltas.Add(pj.GetString() ?? "");
+            }
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+
+        Assert.Equal("tool_use", stop);
+        Assert.Single(deltas); // buffered, re-emitted once
+        using var full = JsonDocument.Parse(string.Concat(deltas));
+        var value = full.RootElement.GetProperty("value");
+        Assert.Equal(JsonValueKind.Array, value.ValueKind);
+        Assert.Equal("alpha", value[0].GetString());
+        Assert.Equal("beta", value[1].GetString());
+    }
+
+    private sealed class SseHandler : HttpMessageHandler
+    {
+        private readonly string _sse;
+        public SseHandler(string sse) => _sse = sse;
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StreamContent(new MemoryStream(Encoding.UTF8.GetBytes(_sse)))
+            });
+    }
+
     private sealed class CapturingHandler : HttpMessageHandler
     {
         public string? Captured;
