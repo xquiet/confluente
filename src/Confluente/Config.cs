@@ -142,6 +142,14 @@ public sealed class GatewaySettings
     /// than <see cref="ProviderQuarantineSeconds"/>.
     /// </summary>
     public int CreditExhaustionSeconds { get; set; } = 1800;
+
+    /// <summary>
+    /// Maximum simultaneous <c>/v1/messages</c> requests. Requests beyond this
+    /// are rejected with 429 rather than queued, so a runaway client (or an
+    /// authenticated local process) cannot drive unbounded upstream spend.
+    /// <c>0</c> disables the cap.
+    /// </summary>
+    public int MaxConcurrentRequests { get; set; } = 8;
 }
 
 /// <summary>

@@ -89,6 +89,11 @@ every model it serves for a cooldown. Default `3`; `0` disables the quarantine
 Provider quarantine cooldown in seconds, used when the upstream sent no
 `Retry-After`. Default `60`.
 
+### `max_concurrent_requests`
+Maximum simultaneous `/v1/messages` requests. Requests beyond this are
+answered `429` rather than queued, so a runaway client cannot drive unbounded
+upstream spend. `0` disables the cap. Default `8`.
+
 ## providers.yaml
 
 A map of provider name to definition. The name is what `models.yaml` references

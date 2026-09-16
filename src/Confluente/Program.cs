@@ -98,6 +98,33 @@ app.Use(async (ctx, next) =>
     await next();
 });
 
+// Concurrency cap: bound simultaneous /v1/messages requests so a runaway
+// client cannot drive unbounded upstream spend. Reject (429) rather than
+// queue, so the client sees backpressure immediately.
+if (cfg.Gateway.MaxConcurrentRequests > 0)
+{
+    var gate = new SemaphoreSlim(cfg.Gateway.MaxConcurrentRequests);
+    app.Use(async (ctx, next) =>
+    {
+        if (ctx.Request.Path == "/v1/messages" && HttpMethods.IsPost(ctx.Request.Method))
+        {
+            if (!await gate.WaitAsync(0, ctx.RequestAborted))
+            {
+                ctx.Response.StatusCode = (int)HttpStatusCode.TooManyRequests;
+                await ctx.Response.WriteAsJsonAsync(
+                    ErrorEnvelope("rate_limit_error", "too many concurrent requests"), ctx.RequestAborted);
+                return;
+            }
+            try { await next(); }
+            finally { gate.Release(); }
+        }
+        else
+        {
+            await next();
+        }
+    });
+}
+
 // ledger_dir is a setting inside gateway.yaml: relative values resolve
 // against the config dir (not dotnet run's CWD), so `ledger` means
 // config/ledger regardless of how the gateway was launched.
