@@ -129,6 +129,22 @@ public sealed class AnthropicRequest
     public JsonElement? Metadata { get; set; }
 
     /// <summary>
+    /// Every body field the gateway does not type, kept so the anthropic wire
+    /// can forward it verbatim.
+    /// </summary>
+    /// <remarks>
+    /// The fields Claude Code sends grow with every release and several are
+    /// load-bearing when they survive: <c>safeguards</c> carries the client's
+    /// request for server-side auto-mode checks, and dropping it silently
+    /// turns the feature off (Claude Code then falls back to its own billed
+    /// classifier calls). The class-level remark is the general rule —
+    /// OpenAI-format upstreams get a bridged body built from the typed fields
+    /// only, so nothing unknown is forwarded there.
+    /// </remarks>
+    [JsonExtensionData]
+    public Dictionary<string, JsonElement>? Extra { get; set; }
+
+    /// <summary>
     /// A deep copy independent of this instance, so a caller can mutate the
     /// copy (thinking, max_tokens, model, …) without touching the original —
     /// the original must survive intact for a failover re-route.

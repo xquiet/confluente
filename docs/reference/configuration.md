@@ -140,6 +140,19 @@ none.
 See [Installation](../getting-started/installation.md#providing-api-keys).
 `key_file` wins where both are set. `~` expands to `$HOME`.
 
+### `sanitize_schema`
+Default `false`. Whether the `anthropic` wire rewrites tool `input_schema`
+patterns before relaying them. Claude Code's tools ship ECMA-flavored regexes
+— the Artifact tool carries `^[^\0]*$` — and a provider that compiles every
+pattern refuses them: DeepSeek answers
+`Invalid schema for function 'Artifact': "^[^\0]*$" is not a "regex"` and
+fails the request (a pattern under `items` inside an `anyOf` gets the
+`is not valid under any of the schemas listed in the 'anyOf' keyword`
+wording instead). The sanitizer maps `\0` to `\x00` and drops patterns with no
+portable spelling, leaving a schema without patterns byte-identical. Set it on
+providers whose validator rejects the client's patterns (DeepSeek —
+live-probed 2026-09-21; Anthropic, Z.ai, Kimi and Qwen take them unchanged).
+
 ## models.yaml
 
 A list. Order is irrelevant to routing.

@@ -92,6 +92,21 @@ public class TranslatorTests
     }
 
     [Fact]
+    public void SanitizePattern_RewritesOctalEscapes_AndDropsBackreferences()
+    {
+        // DeepSeek rejects \0 and \1 outright ("is not a regex"), and Claude
+        // Code ships ^[^\0]*$ on the Artifact tool's root.
+        Assert.Equal("^[^\\x00]*$", Translator.SanitizePattern("^[^\\0]*$"));
+        // a three-digit octal run is one character
+        Assert.Equal("^\\x0A$", Translator.SanitizePattern("^\\012$"));
+        // an escaped backslash is not an escape introducer
+        Assert.Equal("^\\\\0$", Translator.SanitizePattern("^\\\\0$"));
+        // \8 and \9 are backreference-shaped; \1..\9 have no portable spelling
+        Assert.Null(Translator.SanitizePattern("^(a)\\1$"));
+        Assert.Null(Translator.SanitizePattern("^\\8$"));
+    }
+
+    [Fact]
     public void ToChat_DropsPatternWhenUnportable()
     {
         var req = new AnthropicRequest

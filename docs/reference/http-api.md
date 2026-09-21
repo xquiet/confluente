@@ -105,6 +105,7 @@ Anthropic Messages response, streaming or not.
 | `thinking` | object | Presence adds the `thinking` capability requirement |
 | `metadata` | object | Passed through |
 | `query_source` | string | Client-internal; consumed and stripped |
+| anything else | any | Forwarded verbatim on the `anthropic` wire — see below |
 
 #### `stream`
 
@@ -125,6 +126,18 @@ rewrites it to `{"type": "<value>"}`. Object values pass through untouched.
 Claude Code marks permission-classifier requests with
 `query_source: "auto_mode"`. Not an Anthropic field: the gateway consumes it
 for routing and nulls it before anything goes upstream.
+
+#### Untyped fields
+
+Claude Code gains request fields with every release, and the gateway treats
+the body as an open list: a field it does not type is carried through to the
+`anthropic` wire unchanged and returned on the response the same way (unknown
+keys survive `message_start`, `message_delta` and non-streaming bodies). The
+one that matters today is `safeguards`, which asks the upstream to run auto
+mode's safety checks server-side; dropping it turns that feature off silently,
+and Claude Code falls back to its own billed classifier calls. The `openai`
+wire is the exception: it is built from the typed fields only, so nothing
+unknown is forwarded to a Chat Completions provider.
 
 ### Non-streaming response
 

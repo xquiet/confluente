@@ -299,6 +299,101 @@ public class NativeRelayTests
             });
     }
 
+    // ---- N2: schemas for validators that compile patterns, and the request
+    // fields the gateway does not type ----
+
+    // The Artifact tool's root property as Claude Code ships it (2026-09-21):
+    // DeepSeek answers 400 "is not a \"regex\"" to the \0 escape.
+    private static AnthropicRequest ArtifactRequest() => new()
+    {
+        Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } },
+        Tools = new()
+        {
+            new AnthropicTool
+            {
+                Name = "Artifact",
+                InputSchema = JsonSerializer.SerializeToElement(new
+                {
+                    type = "object",
+                    properties = new { root = new { type = "string", minLength = 1, maxLength = 1024, pattern = "^[^\\0]*$" } }
+                })
+            }
+        }
+    };
+
+    [Fact]
+    public void SanitizeToolSchemas_RewritesPattern_AndReturnsOriginalsToRestore()
+    {
+        var req = ArtifactRequest();
+        var original = req.Tools![0].InputSchema;
+
+        var saved = NativeRelay.SanitizeToolSchemas(req);
+
+        Assert.NotNull(saved);
+        Assert.Equal("^[^\\x00]*$", req.Tools![0].InputSchema.GetProperty("properties")
+            .GetProperty("root").GetProperty("pattern").GetString());
+        Assert.Equal("Artifact", req.Tools![0].Name);       // siblings survive
+        Assert.Equal(1, req.Tools![0].InputSchema.GetProperty("properties")
+            .GetProperty("root").GetProperty("minLength").GetInt32());
+        Assert.True(JsonElement.DeepEquals(original, saved![0].InputSchema));
+    }
+
+    [Fact]
+    public void SanitizeToolSchemas_NoPattern_ReturnsNull_LeavingSchemaIdentical()
+    {
+        var req = new AnthropicRequest
+        {
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } },
+            Tools = new() { new AnthropicTool { Name = "grep", InputSchema = JsonSerializer.SerializeToElement(new { type = "object", properties = new { } }) } }
+        };
+        var original = req.Tools![0].InputSchema;
+        Assert.Null(NativeRelay.SanitizeToolSchemas(req));
+        Assert.True(JsonElement.DeepEquals(original, req.Tools![0].InputSchema));
+    }
+
+    [Fact]
+    public async Task CompleteAsync_SanitizeSchema_RewritesOutboundBody_KeepsCallerRequestIntact()
+    {
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k", sanitizeSchema: true);
+        var req = ArtifactRequest();
+
+        await client.CompleteAsync(req, "deepseek-flash", CancellationToken.None);
+
+        Assert.Contains("^[^\\\\x00]*$", handler.Captured);   // sanitized upstream
+        Assert.DoesNotContain("\\\\0", handler.Captured);
+        // a failover re-route to a verbatim provider must see the client's schema
+        Assert.Equal("^[^\\0]*$", req.Tools![0].InputSchema.GetProperty("properties")
+            .GetProperty("root").GetProperty("pattern").GetString());
+    }
+
+    [Fact]
+    public async Task CompleteAsync_Default_RelaysClientSchemaVerbatim()
+    {
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k");
+        await client.CompleteAsync(ArtifactRequest(), "glm-5.3", CancellationToken.None);
+        Assert.Contains("^[^\\\\0]*$", handler.Captured);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_ForwardsUnknownRequestFields()
+    {
+        // Claude Code's server-side auto-mode checks ride on the request as the
+        // `safeguards` field; dropping it turns the feature off silently.
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k");
+        var req = ArtifactRequest();
+        req.Extra = new Dictionary<string, JsonElement>
+        {
+            ["safeguards"] = JsonSerializer.SerializeToElement(new[] { new { type = "auto_mode" } })
+        };
+
+        await client.CompleteAsync(req, "claude-haiku-4-5", CancellationToken.None);
+
+        Assert.Contains("\"safeguards\":[{\"type\":\"auto_mode\"}]", handler.Captured);
+    }
+
     private sealed class CapturingHandler : HttpMessageHandler
     {
         public string? Captured;

@@ -705,7 +705,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         var acc = new StringBuilder();
         if (provider.Wire == "anthropic")
         {
-            var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders, provider.StripThinking, provider.RepairToolInput);
+            var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders, provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema);
             if (req.Stream == true)
             {
                 var (upIn, upOut, upStop, quota) = await native.StreamAsync(req, modelId, (n, d) =>
@@ -795,7 +795,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         // Anthropic-native passthrough: the request is already Anthropic
         // Messages format — re-serialize, relay upstream SSE verbatim
         // (model id rewritten), harvest real usage for the ledger.
-        var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders, provider.StripThinking, provider.RepairToolInput);
+        var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders, provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema);
         if (req.Stream == true)
         {
             ctx.Response.StatusCode = (int)HttpStatusCode.OK;
