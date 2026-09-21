@@ -9,6 +9,7 @@ using System.Text.RegularExpressions;
 using Confluente;
 using Confluente.Providers;
 using Confluente.Wire;
+using Microsoft.AspNetCore.Connections;
 
 // ---- CLI subcommands (before the server starts) ----
 
@@ -75,6 +76,10 @@ foreach (var stale in prices.StaleModels(DateTime.UtcNow))
 var pinFile = new PinFile(Path.Combine(configDir, ".force"));
 
 var builder = WebApplication.CreateSlimBuilder(args);
+// The bind-conflict path below reports itself in one line; the framework's
+// "Hosting failed to start" stack on top of it is pure noise. Any other
+// startup failure still crashes with the full unhandled-exception dump.
+builder.Logging.AddFilter("Microsoft.Extensions.Hosting.Internal.Host", LogLevel.Critical);
 builder.WebHost.UseUrls(cfg.Gateway.Bind);
 var app = builder.Build();
 
@@ -380,9 +385,26 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     }
 });
 
-app.Run();
+try
+{
+    app.Run();
+}
+catch (IOException ex) when (ex.InnerException is AddressInUseException)
+{
+    // A second instance on the same bind. The gateway already running keeps
+    // serving — this one just says so in one line instead of dumping the
+    // unhandled Kestrel stack.
+    Console.Error.WriteLine(
+        $"[confluente] cannot bind {cfg.Gateway.Bind}: address already in use — another instance is running.\n" +
+        $"             find it: ss -tlnp | grep {BindPort(cfg.Gateway.Bind)}   or kill it: pkill -f Confluente");
+    Environment.ExitCode = 1;
+}
 
 // ---- helpers ----
+
+// First port of the (possibly ';'-separated) bind string, for error hints.
+static string BindPort(string bind) =>
+    Uri.TryCreate(bind.Split(';')[0], UriKind.Absolute, out var u) ? u.Port.ToString() : bind;
 
 // Version from <Version> in Confluente.csproj (single source of truth); the
 // SDK copies it into the assembly informational version at build.
