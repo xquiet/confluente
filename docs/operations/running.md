@@ -60,6 +60,17 @@ Rotating a key is therefore just rewriting its file.
 systemctl --user restart confluente
 ```
 
+## Won't start: address already in use
+
+A second instance on the same bind exits immediately with a one-line error;
+the instance already holding it keeps serving. Find and stop the holder before
+relaunching:
+
+```sh
+ss -tlnp | grep 8787      # who holds the port
+pkill -f Confluente       # stop it (or: systemctl --user stop confluente)
+```
+
 ## Health monitoring
 
 ```sh
