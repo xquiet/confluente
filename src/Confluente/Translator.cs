@@ -170,8 +170,8 @@ public static class Translator
     /// </summary>
     /// <remarks>
     /// Anthropic clients ship ECMA-flavored patterns — lookaheads, Unicode
-    /// property classes (<c>\p{Cc}</c>), bare <c>[</c> inside classes — that
-    /// stricter upstream validators (DeepSeek reported "is not a
+    /// property classes (<c>\p{Cc}</c>), bare <c>[</c> inside classes, octal
+    /// escapes — that stricter upstream validators (DeepSeek reported "is not a
     /// &quot;regex&quot;") refuse to compile. Schemas without any tool-supplied
     /// pattern come back byte-identical. A tool that arrived with no
     /// <c>input_schema</c> at all gets the empty parameter object, since the
@@ -185,7 +185,12 @@ public static class Translator
     private static readonly JsonElement EmptySchema =
         JsonSerializer.SerializeToElement(new { type = "object", properties = new { } });
 
-    private static bool HasPattern(JsonElement node)
+    /// <summary>
+    /// True when any node under <paramref name="node"/> carries a string
+    /// <c>pattern</c> — the gate both legs use to skip rewriting a schema that
+    /// would come back byte-identical.
+    /// </summary>
+    public static bool HasPattern(JsonElement node)
     {
         if (node.ValueKind == JsonValueKind.Object)
         {
@@ -312,6 +317,44 @@ public static class Translator
 
         s = EscapeBracketInClass(s);
 
+        // Octal escapes. DeepSeek's validator rejects them outright ("is not a
+        // \"regex\""), and Claude Code ships ^[^\0]*$ on the Artifact tool, so
+        // every session carrying that tool 400s. \0 is a character (NUL) and
+        // spells portably as \xHH; \1..\9 is a backreference in ECMA and has
+        // no portable form, so the pattern is dropped.
+        if (s.Contains('\\', StringComparison.Ordinal))
+        {
+            var sb4 = new System.Text.StringBuilder();
+            for (var i = 0; i < s.Length; i++)
+            {
+                if (s[i] != '\\' || i + 1 >= s.Length)
+                {
+                    sb4.Append(s[i]);
+                    continue;
+                }
+                var next = s[i + 1];
+                if (next is '\\' or 'x')
+                {
+                    sb4.Append(s[i]).Append(next); // \\ stays one literal backslash
+                    i++;
+                    continue;
+                }
+                if (next is >= '1' and <= '9')
+                    return null; // backreference — no portable spelling
+                if (next == '0')
+                {
+                    var digits = 1;
+                    while (digits < 3 && i + 1 + digits < s.Length && s[i + 1 + digits] is >= '0' and <= '7')
+                        digits++;
+                    sb4.Append(@"\x").Append(Convert.ToInt32(s.Substring(i + 1, digits), 8).ToString("X2"));
+                    i += digits;
+                    continue;
+                }
+                sb4.Append(s[i]);
+            }
+            s = sb4.ToString();
+        }
+
         try { _ = new System.Text.RegularExpressions.Regex(s); }
         catch (ArgumentException)
         {
@@ -335,6 +378,11 @@ public static class Translator
             if (c == '\\' && i + 1 < s.Length)
             {
                 sb.Append(c).Append(s[i + 1]);
+                // The escape is a character of its own, so the class is no
+                // longer freshly opened: a following ']' closes it. Without
+                // this, ^[^\0]*$ escaped that ']' and the class never closed,
+                // which failed the compile check and dropped the pattern.
+                justOpened = false;
                 i++;
                 continue;
             }

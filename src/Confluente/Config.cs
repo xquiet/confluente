@@ -207,6 +207,20 @@ public sealed class ProviderDef
     /// completes — a regression for providers that never mis-encode.
     /// </summary>
     public bool RepairToolInput { get; set; }
+
+    /// <summary>
+    /// Whether the anthropic-native leg rewrites tool <c>input_schema</c>
+    /// patterns into the portable regex subset (default <c>false</c>).
+    /// </summary>
+    /// <remarks>
+    /// For providers whose validator compiles every pattern and refuses the
+    /// ECMA-flavored ones Claude Code ships — DeepSeek answers
+    /// <c>Invalid schema for function 'Artifact': "^[^\0]*$" is not a
+    /// "regex"</c> and 400s the request. Providers that accept the client's
+    /// schemas (Anthropic, Z.ai, Kimi, Qwen — live-probed 2026-09-21) leave
+    /// the flag off and relay them verbatim.
+    /// </remarks>
+    public bool SanitizeSchema { get; set; }
 }
 
 /// <summary>
