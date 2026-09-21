@@ -47,6 +47,8 @@ wrappers.
 | Command | Model | Notes |
 |---|---|---|
 | `ccgw` | `auto` | Two-driver routing — the cheapest capable model per request |
+| `ccdeepflash` | `deepseek-flash` | DeepSeek entry tier; cheap off-peak, vision |
+| `ccdeeppro` | `deepseek-v4-pro` | DeepSeek flagship; `tool-use:reliable` |
 | `ccglm` | `glm-5.3` | Z.ai flagship |
 | `ccglmflash` | `glm-5.3-flash` | Z.ai flash tier |
 | `cckimi` | `kimi-k3` | Kimi flagship |
@@ -57,8 +59,13 @@ wrappers.
 Adding one is a single line:
 
 ```sh
-ccdeepgw() { _ccgw deepseek-v4-pro "$@"; }
+ccglm47() { _ccgw glm-4.7 "$@"; }
 ```
+
+Every provider is reached through the gateway this way — a `ccdeepflash`,
+`ccdeeppro` or `ccqwenflash` written before the script existed (talking to the
+provider's `/anthropic` endpoint directly) is shadowed by the sourced
+functions and can be removed from `~/.bashrc`.
 
 Inside a session, `/model <id>` switches model without restarting.
 

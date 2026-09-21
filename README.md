@@ -97,6 +97,8 @@ source "$HOME/Workspace/experiments/confluente/tools/ccgw.sh"   # add this line 
 | Function | `ANTHROPIC_MODEL` | Purpose |
 |---|---|---|
 | `ccgw` | `auto` | two-driver routing — cheapest capable model per request |
+| `ccdeepflash` | `deepseek-flash` | DeepSeek entry tier pinned (cheap off-peak) |
+| `ccdeeppro` | `deepseek-v4-pro` | DeepSeek flagship pinned (`tool-use:reliable`) |
 | `ccglm` | `glm-5.3` | Z.ai flagship pinned |
 | `ccglmflash` | `glm-5.3-flash` | Z.ai flash pinned (promo until 2026-09-09) |
 | `cckimi` | `kimi-k3` | Kimi flagship pinned |
@@ -111,9 +113,10 @@ enforcement disabled — the gateway's `/v1/models` advertises the real
 `context_window` per model) and launch `claude "$@"`. Switching models never
 touches key config; inside a session use `/model <id>`.
 
-Add a model with one line: `ccdeepgw() { _ccgw deepseek-v4-pro "$@"; }`.
-(The `ccdeepflash`/`ccdeeppro` functions in `~/.bashrc` predate the gateway
-and talk to DeepSeek's anthropic endpoint directly.)
+Add a model with one line: `ccglm47() { _ccgw glm-4.7 "$@"; }`. Every provider
+goes through the gateway — a `ccdeepflash`/`ccdeeppro`/`ccqwenflash` left over
+in `~/.bashrc` from before it existed is shadowed by the sourced script, and
+can be deleted.
 
 ## Auto mode classifier
 

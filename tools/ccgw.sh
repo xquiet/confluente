@@ -71,6 +71,8 @@ _ccgw() {
 }
 
 ccgw()       { _ccgw auto "$@"; }          # two-driver routing (cheapest capable)
+ccdeepflash() { _ccgw deepseek-flash "$@"; }  # DeepSeek entry tier (cheap off-peak)
+ccdeeppro()  { _ccgw deepseek-v4-pro "$@"; }  # DeepSeek flagship (tool-use:reliable)
 ccglm()      { _ccgw glm-5.3 "$@"; }       # Z.ai flagship
 ccglmflash() { _ccgw glm-5.3-flash "$@"; } # Z.ai flash (promo until 2026-09-09)
 cckimi()     { _ccgw kimi-k3 "$@"; }       # Kimi flagship
@@ -116,15 +118,16 @@ ccclaude() {
 ccsub() { ccclaude "$@"; }  # alias
 
 # Add more models with one line, e.g.:
-#   ccdeepgw() { _ccgw deepseek-v4-pro "$@"; }
+#   ccglm47() { _ccgw glm-4.7 "$@"; }
 
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     echo "Confluente Claude Code wrappers — source this script from ~/.bashrc:"
     echo "  source $HOME/Workspace/experiments/confluente/tools/ccgw.sh"
     echo
     echo "  ccgw        two-driver routing ('auto' — cheapest capable model)"
-    echo "  ccglm       glm-5.3       ccglmflash   glm-5.3-flash"
-    echo "  cckimi      kimi-k3       ccqwenmax    qwen3.8-max"
+    echo "  ccdeepflash deepseek-flash  ccdeeppro   deepseek-v4-pro"
+    echo "  ccglm       glm-5.3         ccglmflash  glm-5.3-flash"
+    echo "  cckimi      kimi-k3         ccqwenmax   qwen3.8-max"
     echo "  ccqwenflash qwen3.7-flash"
     echo "  ccclaude    Claude subscription (needs: claude setup-token)  alias: ccsub"
     echo
