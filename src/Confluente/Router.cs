@@ -136,7 +136,9 @@ public static class Capabilities
 /// Cost uses the time-aware rate from the price store (peak / off-peak / flat),
 /// divided by the model's quality weight — a preference knob, not price data.
 /// Health and key state are filters applied by the request handler, never here.
-/// Forcing a model bypasses both drivers by design (spec §4.3).
+/// Forcing a model bypasses both drivers by design (spec §4.3), including a
+/// model with <see cref="ModelDef.AutoEligible"/> false — that flag only
+/// removes a model from the ranked candidate list.
 /// </remarks>
 public static class Router
 {
@@ -239,6 +241,7 @@ public static class Router
         var needCtx = estPromptTokens + req.MaxTokens;
         var candidates = cfg.Models
             .Where(m => !m.Disabled)
+            .Where(m => m.AutoEligible)
             .Where(m => m.Context >= needCtx)
             .Where(m => required.All(m.Caps.Contains))
             .Where(m => cfg.Providers.ContainsKey(m.Provider))

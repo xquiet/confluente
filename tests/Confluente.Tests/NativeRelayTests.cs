@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
 using Confluente.Providers;
@@ -467,16 +468,21 @@ public class NativeRelayTests
     {
         public string? Captured;
 
+        // Overridable so a test can assert on what the client does with a
+        // specific response shape (e.g. a thinking block); defaults to the
+        // canned body every earlier test in this file relies on.
+        public string ResponseBody =
+            "{\"id\":\"msg_x\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\"," +
+            "\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"," +
+            "\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}";
+
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request, CancellationToken ct)
         {
             Captured = await request.Content!.ReadAsStringAsync(ct);
             return new HttpResponseMessage(HttpStatusCode.OK)
             {
-                Content = new StringContent(
-                    "{\"id\":\"msg_x\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\"," +
-                    "\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\"," +
-                    "\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}", Encoding.UTF8, "application/json")
+                Content = new StringContent(ResponseBody, Encoding.UTF8, "application/json")
             };
         }
     }
@@ -605,5 +611,216 @@ public class NativeRelayTests
         var ex = await Record.ExceptionAsync(async () =>
             await client.StreamAsync(req, "m", (n, d) => Task.CompletedTask, CancellationToken.None));
         Assert.Null(ex);
+    }
+
+    // ---- Ollama-facing per-provider mutations: strip_tool_choice,
+    // strip_metadata, strip_cache_control, synthesize_signatures, auth: none,
+    // anthropic_headers: false, and the model/upstream-name split ----
+
+    [Fact]
+    public async Task CompleteAsync_StripToolChoice_OmitsOnWire_RestoresCaller()
+    {
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k", stripToolChoice: true);
+        var req = HistoryWithThinking();
+        req.ToolChoice = JsonSerializer.SerializeToElement("auto");
+
+        await client.CompleteAsync(req, "m", CancellationToken.None);
+
+        Assert.DoesNotContain("tool_choice", handler.Captured);
+        Assert.Equal("\"auto\"", req.ToolChoice!.Value.GetRawText()); // caller's request untouched
+    }
+
+    [Fact]
+    public async Task CompleteAsync_StripMetadata_OmitsOnWire_RestoresCaller()
+    {
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k", stripMetadata: true);
+        var req = HistoryWithThinking();
+        req.Metadata = JsonSerializer.SerializeToElement(new { user_id = "u1" });
+
+        await client.CompleteAsync(req, "m", CancellationToken.None);
+
+        Assert.DoesNotContain("metadata", handler.Captured);
+        Assert.Equal("u1", req.Metadata!.Value.GetProperty("user_id").GetString()); // restored
+    }
+
+    [Fact]
+    public async Task CompleteAsync_StripCacheControl_OmitsFromSystemAndMessages_RestoresCaller()
+    {
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k", stripCacheControl: true);
+        var req = HistoryWithThinking();
+        req.System = JsonSerializer.SerializeToElement(new object[]
+        {
+            new { type = "text", text = "sys", cache_control = new { type = "ephemeral" } }
+        });
+        req.Messages[0].Content = JsonSerializer.SerializeToElement(new object[]
+        {
+            new { type = "text", text = "hi", cache_control = new { type = "ephemeral" } }
+        });
+
+        await client.CompleteAsync(req, "m", CancellationToken.None);
+
+        Assert.DoesNotContain("cache_control", handler.Captured);
+        // caller's request restored exactly, cache_control included
+        Assert.True(req.System!.Value.EnumerateArray().First().TryGetProperty("cache_control", out _));
+        Assert.True(req.Messages[0].Content.EnumerateArray().First().TryGetProperty("cache_control", out _));
+    }
+
+    [Fact]
+    public async Task CompleteAsync_StripCacheControlFalse_LeavesSystemAndMessagesUntouched()
+    {
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k");
+        var req = HistoryWithThinking();
+        req.System = JsonSerializer.SerializeToElement(new object[]
+        {
+            new { type = "text", text = "sys", cache_control = new { type = "ephemeral" } }
+        });
+
+        await client.CompleteAsync(req, "m", CancellationToken.None);
+
+        Assert.Contains("cache_control", handler.Captured);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_WireModelId_UsesUpstreamName_ResponseKeepsRegistryId()
+    {
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k");
+
+        var (json, _, _, _, _) = await client.CompleteAsync(
+            new AnthropicRequest { Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } } },
+            "ollama-qwen3", CancellationToken.None, wireModelId: "qwen3:8b");
+
+        Assert.Contains("\"model\":\"qwen3:8b\"", handler.Captured); // sent upstream under the local tag
+        using var doc = JsonDocument.Parse(json);
+        Assert.Equal("ollama-qwen3", doc.RootElement.GetProperty("model").GetString()); // reported back as the registry id
+    }
+
+    [Fact]
+    public async Task CompleteAsync_SynthesizeSignatures_InjectsEmptySignature_OnThinkingBlockLackingOne()
+    {
+        var handler = new CapturingHandler
+        {
+            ResponseBody = "{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\"," +
+                "\"content\":[{\"type\":\"thinking\",\"thinking\":\"hmm\"},{\"type\":\"text\",\"text\":\"ok\"}]," +
+                "\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}"
+        };
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k", synthesizeSignatures: true);
+
+        var (json, _, _, _, _) = await client.CompleteAsync(
+            new AnthropicRequest { Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } } },
+            "m", CancellationToken.None);
+
+        using var doc = JsonDocument.Parse(json);
+        var thinking = doc.RootElement.GetProperty("content")[0];
+        Assert.Equal("", thinking.GetProperty("signature").GetString());
+    }
+
+    [Fact]
+    public async Task StreamAsync_SynthesizesSignatureDelta_WhenThinkingBlockLacksOne()
+    {
+        var sse =
+            "event: content_block_start\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "content_block_start", index = 0, content_block = new { type = "thinking", thinking = "" } }) + "\n\n" +
+            "event: content_block_delta\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "content_block_delta", index = 0, delta = new { type = "thinking_delta", thinking = "hmm" } }) + "\n\n" +
+            "event: content_block_stop\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "content_block_stop", index = 0 }) + "\n\n" +
+            "event: message_delta\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "message_delta", delta = new { stop_reason = "end_turn" }, usage = new { output_tokens = 1 } }) + "\n\n";
+        var client = new AnthropicNativeClient(new HttpClient(new SseHandler(sse)), "http://stub", "k", synthesizeSignatures: true);
+        var req = new AnthropicRequest
+        {
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } }
+        };
+
+        var events = new List<(string Name, string Data)>();
+        await client.StreamAsync(req, "m", (n, d) => { events.Add((n, d)); return Task.CompletedTask; }, CancellationToken.None);
+
+        var stopIdx = events.FindIndex(e => e.Name == "content_block_stop");
+        Assert.True(stopIdx > 0);
+        var (name, data) = events[stopIdx - 1];
+        Assert.Equal("content_block_delta", name);
+        using var doc = JsonDocument.Parse(data);
+        Assert.Equal("signature_delta", doc.RootElement.GetProperty("delta").GetProperty("type").GetString());
+        Assert.Equal("", doc.RootElement.GetProperty("delta").GetProperty("signature").GetString());
+    }
+
+    [Fact]
+    public async Task StreamAsync_DoesNotDuplicateSignatureDelta_WhenUpstreamSentOne()
+    {
+        var sse =
+            "event: content_block_start\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "content_block_start", index = 0, content_block = new { type = "thinking", thinking = "" } }) + "\n\n" +
+            "event: content_block_delta\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "content_block_delta", index = 0, delta = new { type = "signature_delta", signature = "real-sig" } }) + "\n\n" +
+            "event: content_block_stop\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "content_block_stop", index = 0 }) + "\n\n" +
+            "event: message_delta\n" +
+            "data: " + JsonSerializer.Serialize(new { type = "message_delta", delta = new { stop_reason = "end_turn" }, usage = new { output_tokens = 1 } }) + "\n\n";
+        var client = new AnthropicNativeClient(new HttpClient(new SseHandler(sse)), "http://stub", "k", synthesizeSignatures: true);
+        var req = new AnthropicRequest
+        {
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } }
+        };
+
+        var sigDeltas = new List<string>();
+        await client.StreamAsync(req, "m", (n, d) =>
+        {
+            if (n == "content_block_delta")
+            {
+                using var doc = JsonDocument.Parse(d);
+                if (doc.RootElement.GetProperty("delta").GetProperty("type").GetString() == "signature_delta")
+                    sigDeltas.Add(doc.RootElement.GetProperty("delta").GetProperty("signature").GetString() ?? "");
+            }
+            return Task.CompletedTask;
+        }, CancellationToken.None);
+
+        Assert.Single(sigDeltas);
+        Assert.Equal("real-sig", sigDeltas[0]); // the upstream's own — not overwritten
+    }
+
+    private sealed class HeaderCapturingHandler : HttpMessageHandler
+    {
+        public HttpRequestHeaders? Headers;
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            Headers = request.Headers;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\"," +
+                    "\"content\":[],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}",
+                    Encoding.UTF8, "application/json")
+            });
+        }
+    }
+
+    [Fact]
+    public async Task CompleteAsync_SendAuthHeaderFalse_OmitsAuthorization()
+    {
+        var handler = new HeaderCapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k", sendAuthHeader: false);
+        await client.CompleteAsync(
+            new AnthropicRequest { Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } } },
+            "m", CancellationToken.None);
+        Assert.Null(handler.Headers!.Authorization);
+    }
+
+    [Fact]
+    public async Task CompleteAsync_ReplayHeadersFalse_OmitsAnthropicHeaders()
+    {
+        var handler = new HeaderCapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k",
+            headers: new NativeRequestHeaders("cli", "some-beta", "2023-06-01"), replayHeaders: false);
+        await client.CompleteAsync(
+            new AnthropicRequest { Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } } },
+            "m", CancellationToken.None);
+        Assert.False(handler.Headers!.Contains("x-app"));
+        Assert.False(handler.Headers!.Contains("anthropic-beta"));
+        Assert.False(handler.Headers!.Contains("anthropic-version"));
     }
 }

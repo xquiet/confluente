@@ -86,6 +86,12 @@ ccglmflash() { _ccgw glm-5.3-flash "$@"; } # Z.ai flash (promo until 2026-09-09)
 cckimi()     { _ccgw kimi-k3 "$@"; }       # Kimi flagship
 ccqwenflash() { _ccgw qwen3.7-flash "$@"; } # cheap flat leg (deepseek peak-hours stand-in)
 ccqwenmax()  { _ccgw qwen3.8-max "$@"; }   # Qwen flagship (expensive — extreme jobs)
+# Local Ollama model — pin-only by design (config/models.yaml,
+# auto_eligible: false): "ollama-local" is the template id shipped commented
+# out there; rename this wrapper (or the model id) to match what you
+# actually register. No-op until the ollama provider and a model are
+# uncommented in config/providers.yaml and config/models.yaml.
+ccollama()   { _ccgw ollama-local "$@"; }
 
 # Subscription wrapper: Claude Code
 # authenticates with its own ~/.claude/.credentials.json OAuth token
@@ -140,6 +146,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     echo "  ccglm       glm-5.3         ccglmflash  glm-5.3-flash"
     echo "  cckimi      kimi-k3         ccqwenmax   qwen3.8-max"
     echo "  ccqwenflash qwen3.7-flash"
+    echo "  ccollama    local Ollama model (pin-only — register it first, see config/models.yaml)"
     echo "  ccclaude    Claude subscription (needs: claude setup-token)  alias: ccsub"
     echo
     echo "  in-session model switch: /model <id>"

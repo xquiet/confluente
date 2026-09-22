@@ -67,11 +67,27 @@ foreach (var p in cfg.Providers.Values)
 foreach (var m in cfg.Models)
     WarnLooseKeyFile(m.KeyFile, configDir);
 WarnLooseKeyFile(cfg.Gateway.TokenFile, configDir);
+// auth: none sends no credential at all — fine for a local Ollama server,
+// unsafe for anything reachable over the network. Warn rather than refuse:
+// a firewalled LAN box is a legitimate if unusual setup.
+foreach (var (name, p) in cfg.Providers)
+    if (p.Auth == "none" && !IsLoopbackApiBase(p.ApiBase))
+        Console.Error.WriteLine(
+            $"[confluente] warning: provider '{name}' is auth: none but its api_base ('{p.ApiBase}') " +
+            "is not loopback — that sends every request with no credential to a non-local host.");
 
 Console.WriteLine($"[confluente] {AppVersion()} listening on {cfg.Gateway.Bind} (config {configDir})");
 var prices = PriceStore.Load(configDir, cfg.Models, cfg.Gateway.PriceTtlDays);
+// A local model's zero-priced seed is never fetched from anywhere and never
+// goes stale — "run prices update" would nag forever about a price that will
+// never change. Models on an auth: none provider are the only ones this
+// applies to; a paid provider's seed still deserves the warning.
+var unpricedProviderModels = cfg.Models
+    .Where(m => cfg.Providers.TryGetValue(m.Provider, out var p) && p.Auth == "none")
+    .Select(m => m.Id).ToHashSet();
 foreach (var stale in prices.StaleModels(DateTime.UtcNow))
-    Console.WriteLine($"[confluente] price for '{stale}' is stale/unverified — run: dotnet run -- prices update");
+    if (!unpricedProviderModels.Contains(stale))
+        Console.WriteLine($"[confluente] price for '{stale}' is stale/unverified — run: dotnet run -- prices update");
 
 var pinFile = new PinFile(Path.Combine(configDir, ".force"));
 
@@ -280,7 +296,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         }
 
         var (apiKey, keySource, oauthPassthrough) = ResolveUpstreamKey(provider, modelDef, configDir, ReadAuth(ctx));
-        if (apiKey.Length == 0)
+        if (apiKey.Length == 0 && provider.Auth != "none")
         {
             ctx.Response.StatusCode = 529;
             await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("overloaded_error",
@@ -546,6 +562,18 @@ static string? RequireAuth(HttpContext ctx, AppConfig cfg)
     };
 }
 
+// Whether a provider's api_base resolves to loopback (127.0.0.0/8, ::1, or
+// literal "localhost") — used only for the auth: none startup warning above.
+// A DNS name other than "localhost" is treated as non-loopback without
+// resolving it: resolution at startup can't promise the same answer the HTTP
+// client gets per-request, so a hostname is exactly the case worth warning on.
+static bool IsLoopbackApiBase(string apiBase)
+{
+    if (!Uri.TryCreate(apiBase, UriKind.Absolute, out var u)) return false;
+    if (string.Equals(u.Host, "localhost", StringComparison.OrdinalIgnoreCase)) return true;
+    return IPAddress.TryParse(u.Host, out var ip) && IPAddress.IsLoopback(ip);
+}
+
 // Emits one startup warning when a configured secret file is readable or
 // writable by group or other. A missing file is the loader's concern, not
 // here; an absent path simply skips the check.
@@ -648,6 +676,10 @@ static async Task WriteDryRun(HttpContext ctx, CancellationToken ct, AnthropicRe
 static (string Key, string Source, bool OauthPassthrough) ResolveUpstreamKey(
     ProviderDef provider, ModelDef modelDef, string configDir, string clientBearer)
 {
+    // Unauthenticated local endpoint: no key to resolve. The caller's
+    // empty-key 529 guard special-cases auth: none so an empty key here
+    // means "nothing to send", not "resolution failed".
+    if (provider.Auth == "none") return ("", "auth: none", false);
     if (provider.Auth == "passthrough")
     {
         if (Auth.IsOAuthBearer(clientBearer)) return (clientBearer, "passthrough bearer", true);
@@ -668,10 +700,15 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
     bool oauthPassthrough, HttpClient http, NativeRequestHeaders nativeHeaders, Ledger ledger,
     QuotaTracker quotaTracker, List<string> failovers, DateTime started, bool isClassifier)
 {
-    var auth = oauthPassthrough ? "passthrough"
+    var auth = provider.Auth == "none" ? "none"
+        : oauthPassthrough ? "passthrough"
         : keySource.Contains("key_file") ? "key_file" : "key_env";
     var authFp = oauthPassthrough ? Ledger.Fingerprint(apiKey) : null;
     NativeQuota? upQuota = null;
+    // Upstream model name, when it differs from the registry id (a local
+    // Ollama pull keeps its own tag; the registry id is what the gateway
+    // advertises and reports back).
+    var wireModelId = string.IsNullOrEmpty(modelDef.Upstream) ? null : modelDef.Upstream;
 
     var inputTokens = routed.EstPromptTokens;
     // Null until an upstream reports one: a provider that sends no usage must
@@ -727,7 +764,10 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         var acc = new StringBuilder();
         if (provider.Wire == "anthropic")
         {
-            var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders, provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema, provider.BackfillThinking);
+            var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders,
+                provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema, provider.BackfillThinking,
+                provider.StripToolChoice, provider.StripMetadata, provider.StripCacheControl,
+                provider.SynthesizeSignatures, sendAuthHeader: provider.Auth != "none", replayHeaders: provider.AnthropicHeaders);
             if (req.Stream == true)
             {
                 var (upIn, upOut, upStop, quota) = await native.StreamAsync(req, modelId, (n, d) =>
@@ -740,7 +780,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
                             acc.Append(t.GetString());
                     }
                     return Task.CompletedTask;
-                }, ct);
+                }, ct, wireModelId);
                 if (upIn is int i) { inputTokens = i; inputMeasured = true; }
                 upstreamOutputTokens = upOut;
                 finishReason = upStop ?? "";
@@ -748,7 +788,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
             }
             else
             {
-                var (json, stop, upIn, upOut, quota) = await native.CompleteAsync(req, modelId, ct);
+                var (json, stop, upIn, upOut, quota) = await native.CompleteAsync(req, modelId, ct, wireModelId);
                 if (upIn is int i) { inputTokens = i; inputMeasured = true; }
                 upstreamOutputTokens = upOut;
                 finishReason = stop ?? "";
@@ -817,14 +857,17 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         // Anthropic-native passthrough: the request is already Anthropic
         // Messages format — re-serialize, relay upstream SSE verbatim
         // (model id rewritten), harvest real usage for the ledger.
-        var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders, provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema, provider.BackfillThinking);
+        var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders,
+            provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema, provider.BackfillThinking,
+            provider.StripToolChoice, provider.StripMetadata, provider.StripCacheControl,
+            provider.SynthesizeSignatures, sendAuthHeader: provider.Auth != "none", replayHeaders: provider.AnthropicHeaders);
         if (req.Stream == true)
         {
             ctx.Response.StatusCode = (int)HttpStatusCode.OK;
             ctx.Response.ContentType = "text/event-stream";
             ctx.Response.Headers.CacheControl = "no-cache";
             var sse = new SseWriter(ctx.Response.Body);
-            var (upIn, upOut, upStop, quota) = await native.StreamAsync(req, modelId, (n, d) => sse.EventAsync(n, d, ct), ct);
+            var (upIn, upOut, upStop, quota) = await native.StreamAsync(req, modelId, (n, d) => sse.EventAsync(n, d, ct), ct, wireModelId);
             if (upIn is int i) { inputTokens = i; inputMeasured = true; }
             upstreamOutputTokens = upOut;
             finishReason = upStop ?? "";
@@ -833,7 +876,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         }
         else
         {
-            var (json, stop, upIn, upOut, quota) = await native.CompleteAsync(req, modelId, ct);
+            var (json, stop, upIn, upOut, quota) = await native.CompleteAsync(req, modelId, ct, wireModelId);
             if (upIn is int i) { inputTokens = i; inputMeasured = true; }
             upstreamOutputTokens = upOut;
             finishReason = stop ?? "";

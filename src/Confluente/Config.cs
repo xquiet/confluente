@@ -167,10 +167,14 @@ public sealed class ProviderDef
     public string Wire { get; set; } = "openai";
 
     /// <summary>
-    /// <c>key</c> or <c>passthrough</c>. <c>passthrough</c> forwards the
-    /// client's OAuth bearer upstream (subscription billing); the provider's
-    /// own key (<see cref="KeyEnv"/>/<see cref="KeyFile"/>) remains the
-    /// fallback when the client sent no OAuth token.
+    /// <c>key</c>, <c>passthrough</c> or <c>none</c>. <c>passthrough</c>
+    /// forwards the client's OAuth bearer upstream (subscription billing);
+    /// the provider's own key (<see cref="KeyEnv"/>/<see cref="KeyFile"/>)
+    /// remains the fallback when the client sent no OAuth token. <c>none</c>
+    /// is for an unauthenticated local endpoint (a local Ollama server
+    /// validates no API key): no key is resolved and no
+    /// <c>Authorization</c> header goes upstream. Auto-routing eligibility is
+    /// a separate, explicit decision — see <see cref="ModelDef.AutoEligible"/>.
     /// </summary>
     public string Auth { get; set; } = "key";
 
@@ -239,6 +243,69 @@ public sealed class ProviderDef
     /// (live-probed 2026-09-22).
     /// </remarks>
     public bool BackfillThinking { get; set; }
+
+    /// <summary>
+    /// Whether the anthropic-native leg replays the client's <c>x-app</c>,
+    /// <c>anthropic-beta</c> and <c>anthropic-version</c> headers upstream
+    /// (default <c>true</c>, the historical behavior).
+    /// </summary>
+    /// <remarks>
+    /// These headers exist to make the request look like Claude Code talking
+    /// to Anthropic (<see cref="Providers.BetaHeaders"/>); a provider with its
+    /// own validator can reject values it does not recognize. Set
+    /// <c>false</c> for a provider that 400s on an unexpected header rather
+    /// than ignoring it.
+    /// </remarks>
+    public bool AnthropicHeaders { get; set; } = true;
+
+    /// <summary>
+    /// Whether the anthropic-native leg drops <c>tool_choice</c> from the
+    /// outbound body (default <c>false</c>). The client's own request object
+    /// is restored after serialization, same guarantee as every other
+    /// per-provider mutation here.
+    /// </summary>
+    /// <remarks>
+    /// Ollama's Anthropic-compatible endpoint does not support forcing or
+    /// disabling individual tools via <c>tool_choice</c>; whether it merely
+    /// ignores the field or 400s on it is unconfirmed without a live probe,
+    /// so the flag exists to drop it cleanly rather than find out in
+    /// production.
+    /// </remarks>
+    public bool StripToolChoice { get; set; }
+
+    /// <summary>
+    /// Whether the anthropic-native leg drops <c>metadata</c> (e.g.
+    /// <c>user_id</c>) from the outbound body (default <c>false</c>).
+    /// </summary>
+    public bool StripMetadata { get; set; }
+
+    /// <summary>
+    /// Whether the anthropic-native leg strips <c>cache_control</c> members
+    /// from the system prompt and every message's content blocks before
+    /// relay (default <c>false</c>).
+    /// </summary>
+    /// <remarks>
+    /// Claude Code marks cache breakpoints on essentially every session.
+    /// Prompt caching is an Anthropic-account feature a third-party endpoint
+    /// has no reason to implement; whether it ignores the field or rejects it
+    /// is provider-specific.
+    /// </remarks>
+    public bool StripCacheControl { get; set; }
+
+    /// <summary>
+    /// Whether the anthropic-native leg synthesizes an empty
+    /// <c>signature</c>/<c>signature_delta</c> for any <c>thinking</c> block
+    /// the upstream closes without one (default <c>false</c>).
+    /// </summary>
+    /// <remarks>
+    /// Claude Code's client-side handling of a thinking block expects a
+    /// signature close-out; a provider whose thinking support is partial may
+    /// emit thinking text and never send one. An empty placeholder — the
+    /// same value this gateway already sends for provider reasoning bridged
+    /// from the OpenAI wire (<c>Translator.SealThinkingAsync</c>) — satisfies
+    /// the shape without claiming a signature no upstream produced.
+    /// </remarks>
+    public bool SynthesizeSignatures { get; set; }
 }
 
 /// <summary>
@@ -304,11 +371,23 @@ public sealed class PriceDef
 /// </summary>
 public sealed class ModelDef
 {
-    /// <summary>Registry id — also the id sent upstream and reported to clients.</summary>
+    /// <summary>
+    /// Registry id — the id reported to clients, and the id sent upstream
+    /// when <see cref="Upstream"/> is empty.
+    /// </summary>
     public string Id { get; set; } = "";
 
     /// <summary>Key into <see cref="AppConfig.Providers"/>.</summary>
     public string Provider { get; set; } = "";
+
+    /// <summary>
+    /// The model name the upstream itself knows, when it differs from
+    /// <see cref="Id"/> (empty means they're the same). A local Ollama pull
+    /// is named e.g. <c>qwen3:8b</c>; the registry id the gateway advertises
+    /// can stay a stable, gateway-chosen name like <c>ollama-qwen3</c>
+    /// regardless of which local tag is behind it.
+    /// </summary>
+    public string Upstream { get; set; } = "";
 
     /// <summary>
     /// Context window in tokens. The router requires
@@ -384,6 +463,27 @@ public sealed class ModelDef
     /// CLI) still reaches it.
     /// </summary>
     public bool Disabled { get; set; }
+
+    /// <summary>
+    /// Whether the two-driver <c>auto</c> router may pick this model
+    /// (default <c>true</c>, the historical behavior — every existing config
+    /// is unaffected). Unlike <see cref="Disabled"/>, an ineligible model
+    /// still appears in <c>/v1/models</c> and is still reachable by an
+    /// explicit pin (request-body model, <c>force</c> CLI, global
+    /// <c>default_model</c>) — this only removes it from the ranked
+    /// candidate list.
+    /// </summary>
+    /// <remarks>
+    /// A zero-priced model (a local one, seeded with <c>prices: {cost_in:
+    /// 0, cost_out: 0}</c>) always wins the cost-ranked driver, so
+    /// <c>auto</c> would route every request to it the moment it is
+    /// registered — an operator adding a local model for pin-only use does
+    /// not also mean "route my whole session there by default". Setting this
+    /// <c>false</c> is how a model is registered, advertised and reachable
+    /// by name without becoming <c>auto</c>'s default pick; the operator
+    /// opts back in by setting it <c>true</c>.
+    /// </remarks>
+    public bool AutoEligible { get; set; } = true;
 }
 
 /// <summary>

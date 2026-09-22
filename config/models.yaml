@@ -397,3 +397,27 @@
     cost_in: 1.00
     cost_out: 5.00
     cache_hit_in: 0.10
+
+# Local models (Ollama anthropic-native leg — see the commented `ollama`
+# block in providers.yaml). This is a template, not a recommendation: pull
+# whatever model you want (`ollama pull <name>`) and fill in the blanks
+# below. `upstream` is the name Ollama knows it by (`ollama list`); `id` is
+# the stable name the gateway advertises and reports back, so it can stay
+# put even if you re-pull the same slot under a different tag. `context`
+# must be the model's real context length (`ollama show <name>`) — the
+# router filters on it. auto_eligible: false keeps a $0-priced model from
+# winning every `auto` request the moment it's registered — reach it by
+# name (a wrapper, `/model`, or the `force` CLI) and flip the flag only if
+# you want it to compete for auto too. `caps` depends on what you pulled:
+# add `thinking`/`vision` only if the model actually supports them, and
+# `tool-use:reliable` only once you've verified it holds up under the
+# gateway's complex-schema tier (Router.Capabilities.IsComplexSchema).
+# - id: ollama-local
+#   provider: ollama
+#   upstream: <model-name-from-ollama-list>
+#   context: 32768
+#   auto_eligible: false
+#   caps: [tool-use:basic]
+#   prices:
+#     cost_in: 0.0
+#     cost_out: 0.0

@@ -413,4 +413,37 @@ public class RouterTests
         Assert.Equal(0.22, off.RateCostIn);
         Assert.Equal(0.66, off.RateCostOut);
     }
+
+    [Fact]
+    public void AutoEligibleFalse_ZeroPriceLocalModel_NeverWinsAuto_ButForcedPinStillRoutes()
+    {
+        // A local model seeded at $0/$0 would win the cost-ranked driver on
+        // every single request unless it opts out — auto_eligible: false is
+        // that opt-out. An explicit pin still reaches it on the first
+        // attempt; forcedFallsBack (a failover re-route) still excludes it.
+        var cfg = Config();
+        cfg.Models.Add(new ModelDef
+        {
+            Id = "ollama-qwen3", Provider = "ollama", Context = 40000,
+            Prices = new PriceDef { CostIn = 0.0, CostOut = 0.0 },
+            AutoEligible = false
+        });
+        cfg.Providers["ollama"] = new ProviderDef { ApiBase = "http://localhost:11434", Wire = "anthropic", Auth = "none" };
+        var prices = Prices(cfg);
+
+        var auto = Router.Route(Req(), cfg, prices, null, 1000, out _);
+        Assert.NotNull(auto);
+        Assert.NotEqual("ollama-qwen3", auto!.Model.Id); // never the free auto pick
+
+        var pinned = Router.Route(Req("ollama-qwen3"), cfg, prices, null, 1000, out _);
+        Assert.NotNull(pinned);
+        Assert.Equal("ollama-qwen3", pinned!.Model.Id);
+        Assert.Equal("forced", pinned.Reason);
+
+        var failoverExcluded = Router.Route(Req("ollama-qwen3"), cfg, prices, null, 1000, out _,
+            exclude: new HashSet<string> { "ollama-qwen3" }, forcedFallsBack: true);
+        Assert.NotNull(failoverExcluded);
+        Assert.NotEqual("ollama-qwen3", failoverExcluded!.Model.Id);
+        Assert.Equal("forced-failover", failoverExcluded.Reason);
+    }
 }
