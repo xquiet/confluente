@@ -323,6 +323,45 @@ public static class NativeRelay
     }
 
     /// <summary>
+    /// Prepends an empty <c>thinking</c> block to every assistant turn that
+    /// carries a <c>tool_use</c> block but no thinking of its own.
+    /// </summary>
+    /// <remarks>
+    /// Opt-in per provider (<c>backfill_thinking</c>) — see
+    /// <see cref="ProviderDef.BackfillThinking"/>. Turns that already carry a
+    /// <c>thinking</c> or <c>redacted_thinking</c> block, text-only turns and
+    /// string content are left as they are.
+    /// </remarks>
+    /// <returns>True when at least one turn was rewritten.</returns>
+    public static bool BackfillThinkingBlocks(AnthropicRequest req)
+    {
+        var changed = false;
+        foreach (var msg in req.Messages)
+        {
+            if (msg.Role != "assistant" || msg.Content.ValueKind != JsonValueKind.Array)
+                continue;
+            bool hasToolUse = false, hasThinking = false;
+            foreach (var b in msg.Content.EnumerateArray())
+            {
+                var type = b.ValueKind == JsonValueKind.Object && b.TryGetProperty("type", out var t) &&
+                           t.ValueKind == JsonValueKind.String ? t.GetString() : null;
+                hasToolUse |= type == "tool_use";
+                hasThinking |= type is "thinking" or "redacted_thinking";
+            }
+            if (!hasToolUse || hasThinking)
+                continue;
+            var blocks = new List<JsonElement>
+            {
+                JsonSerializer.SerializeToElement(new { type = "thinking", thinking = "", signature = "" })
+            };
+            blocks.AddRange(msg.Content.EnumerateArray());
+            msg.Content = JsonSerializer.SerializeToElement(blocks);
+            changed = true;
+        }
+        return changed;
+    }
+
+    /// <summary>
     /// Replaces each tool's <c>input_schema</c> with its sanitized form,
     /// returning the original tool list so the caller can restore it.
     /// </summary>
@@ -428,6 +467,7 @@ public sealed class AnthropicNativeClient
     private readonly bool _stripThinking;
     private readonly bool _repairToolInput;
     private readonly bool _sanitizeSchema;
+    private readonly bool _backfillThinking;
 
     /// <summary>Creates a client for one anthropic-wire provider.</summary>
     /// <param name="http">Shared HTTP client; its timeout should be infinite for streaming.</param>
@@ -449,9 +489,14 @@ public sealed class AnthropicNativeClient
     /// take the client's schemas verbatim; true for providers whose validator
     /// rejects them (DeepSeek).
     /// </param>
+    /// <param name="backfillThinking">
+    /// Whether assistant tool-use turns missing a thinking block get an empty
+    /// one. True for providers that demand thinking back on every tool-use
+    /// turn (DeepSeek).
+    /// </param>
     public AnthropicNativeClient(HttpClient http, string apiBase, string apiKey,
         NativeRequestHeaders? headers = null, bool stripThinking = true, bool repairToolInput = false,
-        bool sanitizeSchema = false)
+        bool sanitizeSchema = false, bool backfillThinking = false)
     {
         _http = http;
         _apiBase = apiBase;
@@ -462,6 +507,7 @@ public sealed class AnthropicNativeClient
         _stripThinking = stripThinking;
         _repairToolInput = repairToolInput;
         _sanitizeSchema = sanitizeSchema;
+        _backfillThinking = backfillThinking;
     }
 
     private void ApplyHeaders(HttpRequestMessage request)
@@ -493,7 +539,7 @@ public sealed class AnthropicNativeClient
     /// the second copy.
     /// </remarks>
     private static string SerializeForWire(AnthropicRequest req, string modelId, bool? stream, bool stripThinking,
-        bool sanitizeSchema = false)
+        bool sanitizeSchema = false, bool backfillThinking = false)
     {
         var savedModel = req.Model;
         var savedStream = req.Stream;
@@ -504,13 +550,12 @@ public sealed class AnthropicNativeClient
         {
             NativeRelay.NormalizeToolChoice(req);
             if (sanitizeSchema) savedTools = NativeRelay.SanitizeToolSchemas(req);
-            if (stripThinking)
-            {
+            if (stripThinking || backfillThinking)
                 foreach (var msg in req.Messages)
                     if (msg.Role == "assistant")
                         savedContents.Add((msg, msg.Content));
-                NativeRelay.StripThinkingBlocks(req);
-            }
+            if (stripThinking) NativeRelay.StripThinkingBlocks(req);
+            else if (backfillThinking) NativeRelay.BackfillThinkingBlocks(req);
             req.Model = modelId;
             if (stream is { } s) req.Stream = s;
             return JsonSerializer.Serialize(req, Json.Snake);
@@ -549,7 +594,7 @@ public sealed class AnthropicNativeClient
         // SerializeForWire applies the narrow mutations (model id, tool_choice
         // normalization, thinking strip) and restores req before returning, so
         // the caller's request survives intact for a 429 failover re-route.
-        var body = SerializeForWire(req, modelId, stream: null, _stripThinking, _sanitizeSchema);
+        var body = SerializeForWire(req, modelId, stream: null, _stripThinking, _sanitizeSchema, _backfillThinking);
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
         ApplyHeaders(request);
@@ -693,7 +738,7 @@ public sealed class AnthropicNativeClient
     {
         // stream is forced false on the wire; req itself is restored, so the
         // caller keeps its stream flag for a failover re-route.
-        var outbound = SerializeForWire(req, modelId, stream: false, _stripThinking, _sanitizeSchema);
+        var outbound = SerializeForWire(req, modelId, stream: false, _stripThinking, _sanitizeSchema, _backfillThinking);
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
         ApplyHeaders(request);

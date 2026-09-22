@@ -727,7 +727,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         var acc = new StringBuilder();
         if (provider.Wire == "anthropic")
         {
-            var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders, provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema);
+            var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders, provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema, provider.BackfillThinking);
             if (req.Stream == true)
             {
                 var (upIn, upOut, upStop, quota) = await native.StreamAsync(req, modelId, (n, d) =>
@@ -817,7 +817,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         // Anthropic-native passthrough: the request is already Anthropic
         // Messages format — re-serialize, relay upstream SSE verbatim
         // (model id rewritten), harvest real usage for the ledger.
-        var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders, provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema);
+        var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders, provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema, provider.BackfillThinking);
         if (req.Stream == true)
         {
             ctx.Response.StatusCode = (int)HttpStatusCode.OK;
@@ -913,20 +913,50 @@ static (int Status, string Type) MapUpstream(HttpStatusCode status) => status sw
     // retry the gateway will have routed to a funded provider.
     HttpStatusCode.PaymentRequired or HttpStatusCode.TooManyRequests => (429, "rate_limit_error"),
     HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden => (529, "overloaded_error"),
+    // 400 is a request-shape rejection: replaying it cannot succeed, and as a
+    // 529 the client retried it ten times. As a 400 the client's own recovery
+    // runs instead (dropping thinking, disabling a rejected capability), and
+    // that recovery matches on the upstream's wording — see
+    // UpstreamClientMessage.
+    HttpStatusCode.BadRequest => (400, "invalid_request_error"),
     _ => (529, "overloaded_error")
 };
 
 static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "…";
 
-// The upstream error body is never relayed to the client: it is not under the
-// gateway's control and can echo request fragments or key material. The client
-// gets a fixed, provider-tagged message; the body is logged locally, scrubbed
-// of token-shaped substrings and length-capped, so an operator can still
-// diagnose the failure without a key reaching a log.
+// The upstream error body is never relayed to the client verbatim: it is not
+// under the gateway's control and can echo request fragments or key material.
+// The client gets a provider-tagged message; the body is logged locally,
+// scrubbed of token-shaped substrings and length-capped, so an operator can
+// still diagnose the failure without a key reaching a log.
+//
+// A 400 is the exception, in part: Claude Code recovers from rejections of
+// the thinking field, thinking signatures and mid-conversation system
+// messages by matching the upstream's wording, so a fixed message breaks that
+// recovery. The upstream's error.message (never the raw body) is appended,
+// passed through the same scrubbing.
 static string UpstreamClientMessage(HttpStatusCode status, string provider, string body)
 {
     Console.Error.WriteLine($"[confluente] upstream {provider} {(int)status}: {Scrub(body)}");
-    return $"upstream {provider} returned {(int)status}";
+    var msg = $"upstream {provider} returned {(int)status}";
+    if (status == HttpStatusCode.BadRequest && UpstreamErrorMessage(body) is { Length: > 0 } detail)
+        msg += ": " + Truncate(SecretScrub.Scrub(detail), 300);
+    return msg;
+}
+
+// error.message from an Anthropic- or OpenAI-shaped error body, or null.
+static string? UpstreamErrorMessage(string body)
+{
+    try
+    {
+        using var doc = JsonDocument.Parse(body);
+        return doc.RootElement.ValueKind == JsonValueKind.Object &&
+               doc.RootElement.TryGetProperty("error", out var e) && e.ValueKind == JsonValueKind.Object &&
+               e.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String
+            ? m.GetString()
+            : null;
+    }
+    catch (JsonException) { return null; }
 }
 
 // Replaces token-shaped substrings (sk-…, which covers Anthropic's OAuth

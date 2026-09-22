@@ -153,6 +153,20 @@ portable spelling, leaving a schema without patterns byte-identical. Set it on
 providers whose validator rejects the client's patterns (DeepSeek —
 live-probed 2026-09-21; Anthropic, Z.ai, Kimi and Qwen take them unchanged).
 
+### `backfill_thinking`
+Default `false`. When set, the `anthropic` wire adds an empty `thinking` block
+to each assistant turn that has a `tool_use` block but no thinking. DeepSeek
+runs thinking mode even when the request has no `thinking` field, and it
+fails any such turn with `The content[].thinking in the thinking mode must be
+passed back to the API`. Claude Code drops thinking from history on older
+turns, after recovering from a signature rejection, and on turns another
+provider answered after an `auto` re-route. `strip_thinking: false` only keeps
+the blocks the client sent, so it can't restore those. An empty block passes
+the check and thinking stays on. Text-only turns need no block and are left
+alone (live-probed 2026-09-22). The caller's request is restored after
+serialization, so a failover to another provider sends the client's own
+history.
+
 ## models.yaml
 
 A list. Order is irrelevant to routing.
