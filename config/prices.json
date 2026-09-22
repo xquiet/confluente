@@ -40,13 +40,13 @@
       "fetched_at": null,
       "promo_until": null
     },
-    "deepseek-v4-flash": {
-      "cost_in": 0.44,
-      "cost_out": 1.32,
-      "cache_hit_in": 0.014,
-      "off_peak_in": 0.22,
-      "off_peak_out": 0.66,
-      "off_peak_cache_hit_in": 0.007,
+    "deepseek-flash": {
+      "cost_in": 0.3,
+      "cost_out": 1.2,
+      "cache_hit_in": 0.006,
+      "off_peak_in": 0.15,
+      "off_peak_out": 0.6,
+      "off_peak_cache_hit_in": 0.003,
       "peak_windows_utc": [
         {
           "start": 1,
@@ -61,31 +61,7 @@
       ],
       "currency": "USD",
       "source": "deepseek-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
-      "promo_until": null
-    },
-    "deepseek-v4-flash-vision-exp": {
-      "cost_in": 0.44,
-      "cost_out": 1.32,
-      "cache_hit_in": 0.014,
-      "off_peak_in": 0.22,
-      "off_peak_out": 0.66,
-      "off_peak_cache_hit_in": 0.007,
-      "peak_windows_utc": [
-        {
-          "start": 1,
-          "end": 4,
-          "days": "weekdays"
-        },
-        {
-          "start": 6,
-          "end": 10,
-          "days": "weekdays"
-        }
-      ],
-      "currency": "USD",
-      "source": "deepseek-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     },
     "deepseek-v4-pro": {
@@ -109,7 +85,111 @@
       ],
       "currency": "USD",
       "source": "deepseek-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4-32b-0414-128k": {
+      "cost_in": 0.1,
+      "cost_out": 0.1,
+      "cache_hit_in": null,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.5": {
+      "cost_in": 0.6,
+      "cost_out": 2.2,
+      "cache_hit_in": 0.11,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.5-air": {
+      "cost_in": 0.2,
+      "cost_out": 1.1,
+      "cache_hit_in": 0.03,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.5-airx": {
+      "cost_in": 1.1,
+      "cost_out": 4.5,
+      "cache_hit_in": 0.22,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.5-flash": {
+      "cost_in": 0,
+      "cost_out": 0,
+      "cache_hit_in": 0,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.5-x": {
+      "cost_in": 2.2,
+      "cost_out": 8.9,
+      "cache_hit_in": 0.45,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.5v": {
+      "cost_in": 0.6,
+      "cost_out": 1.8,
+      "cache_hit_in": 0.11,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.6": {
+      "cost_in": 0.6,
+      "cost_out": 2.2,
+      "cache_hit_in": 0.11,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     },
     "glm-4.6v": {
@@ -122,7 +202,111 @@
       "peak_windows_utc": [],
       "currency": "USD",
       "source": "zai-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.6v-flash": {
+      "cost_in": 0,
+      "cost_out": 0,
+      "cache_hit_in": 0,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.6v-flashx": {
+      "cost_in": 0.04,
+      "cost_out": 0.4,
+      "cache_hit_in": 0.004,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.7": {
+      "cost_in": 0.6,
+      "cost_out": 2.2,
+      "cache_hit_in": 0.11,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.7-flash": {
+      "cost_in": 0,
+      "cost_out": 0,
+      "cache_hit_in": 0,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-4.7-flashx": {
+      "cost_in": 0.07,
+      "cost_out": 0.4,
+      "cache_hit_in": 0.01,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-5": {
+      "cost_in": 1,
+      "cost_out": 3.2,
+      "cache_hit_in": 0.2,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-5.1": {
+      "cost_in": 1.4,
+      "cost_out": 4.4,
+      "cache_hit_in": 0.26,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
+      "promo_until": null
+    },
+    "glm-5.2": {
+      "cost_in": 1.4,
+      "cost_out": 4.4,
+      "cache_hit_in": 0.26,
+      "off_peak_in": null,
+      "off_peak_out": null,
+      "off_peak_cache_hit_in": null,
+      "peak_windows_utc": [],
+      "currency": "USD",
+      "source": "zai-pricing-page",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     },
     "glm-5.3": {
@@ -135,7 +319,7 @@
       "peak_windows_utc": [],
       "currency": "USD",
       "source": "zai-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     },
     "glm-5.3-flash": {
@@ -148,7 +332,7 @@
       "peak_windows_utc": [],
       "currency": "USD",
       "source": "zai-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     },
     "kimi-k2.6": {
@@ -161,7 +345,7 @@
       "peak_windows_utc": [],
       "currency": "USD",
       "source": "kimi-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     },
     "kimi-k2.7-code": {
@@ -174,7 +358,7 @@
       "peak_windows_utc": [],
       "currency": "USD",
       "source": "kimi-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     },
     "kimi-k3": {
@@ -187,7 +371,7 @@
       "peak_windows_utc": [],
       "currency": "USD",
       "source": "kimi-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     },
     "qwen3.7-flash": {
@@ -200,7 +384,7 @@
       "peak_windows_utc": [],
       "currency": "USD",
       "source": "qwen-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     },
     "qwen3.7-plus": {
@@ -213,7 +397,7 @@
       "peak_windows_utc": [],
       "currency": "USD",
       "source": "qwen-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     },
     "qwen3.8-flash": {
@@ -226,7 +410,7 @@
       "peak_windows_utc": [],
       "currency": "USD",
       "source": "qwen-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     },
     "qwen3.8-max": {
@@ -239,7 +423,7 @@
       "peak_windows_utc": [],
       "currency": "USD",
       "source": "qwen-pricing-page",
-      "fetched_at": "2026-09-09T20:27:37.0100144Z",
+      "fetched_at": "2026-09-18T13:28:37.7772415Z",
       "promo_until": null
     }
   }
