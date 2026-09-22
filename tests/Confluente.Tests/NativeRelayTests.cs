@@ -394,6 +394,75 @@ public class NativeRelayTests
         Assert.Contains("\"safeguards\":[{\"type\":\"auto_mode\"}]", handler.Captured);
     }
 
+    [Fact]
+    public void RewriteEvent_MessageDelta_KeepsSafeguardResults()
+    {
+        // Server-side auto-mode checks answer in message_delta.delta; a
+        // dropped key makes Claude Code fall back to its own billed
+        // classifier for the rest of the session.
+        const string data = "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"," +
+            "\"safeguard_results\":[{\"type\":\"dangerous_tool_use\",\"status\":{\"type\":\"unsupported\"}}]}," +
+            "\"usage\":{\"output_tokens\":5}}";
+        var r = NativeRelay.RewriteEvent("message_delta", data, "m");
+        Assert.Contains("\"safeguard_results\":[{\"type\":\"dangerous_tool_use\",\"status\":{\"type\":\"unsupported\"}}]", r.Data);
+    }
+
+    private static AnthropicRequest ToolTurnRequest(bool withThinking) => new()
+    {
+        Messages = new()
+        {
+            new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("weather?") },
+            new AnthropicMessage
+            {
+                Role = "assistant",
+                Content = JsonSerializer.SerializeToElement(withThinking
+                    ? new object[]
+                    {
+                        new { type = "thinking", thinking = "real", signature = "s" },
+                        new { type = "tool_use", id = "t1", name = "w", input = new { } }
+                    }
+                    : new object[] { new { type = "tool_use", id = "t1", name = "w", input = new { } } })
+            },
+            new AnthropicMessage { Role = "assistant", Content = JsonSerializer.SerializeToElement(new[] { new { type = "text", text = "hi" } }) },
+            new AnthropicMessage { Role = "assistant", Content = JsonSerializer.SerializeToElement("plain") }
+        }
+    };
+
+    [Fact]
+    public void BackfillThinkingBlocks_AddsEmptyThinking_OnlyToToolUseTurnsWithoutOne()
+    {
+        // DeepSeek 400s a tool_use turn whose thinking was not passed back;
+        // text-only turns and string content are accepted without one.
+        var req = ToolTurnRequest(withThinking: false);
+        Assert.True(NativeRelay.BackfillThinkingBlocks(req));
+
+        var turn = req.Messages[1].Content.EnumerateArray().ToArray();
+        Assert.Equal(new[] { "thinking", "tool_use" }, turn.Select(b => b.GetProperty("type").GetString()));
+        Assert.Equal("", turn[0].GetProperty("thinking").GetString());
+        Assert.Single(req.Messages[2].Content.EnumerateArray());          // text-only untouched
+        Assert.Equal("plain", req.Messages[3].Content.GetString());       // string untouched
+        Assert.Equal("weather?", req.Messages[0].Content.GetString());    // user untouched
+
+        var kept = ToolTurnRequest(withThinking: true);
+        Assert.False(NativeRelay.BackfillThinkingBlocks(kept));
+        Assert.Equal("real", kept.Messages[1].Content[0].GetProperty("thinking").GetString());
+    }
+
+    [Fact]
+    public async Task CompleteAsync_BackfillThinking_RewritesOutboundBody_KeepsCallerRequestIntact()
+    {
+        var handler = new CapturingHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k",
+            stripThinking: false, backfillThinking: true);
+        var req = ToolTurnRequest(withThinking: false);
+
+        await client.CompleteAsync(req, "deepseek-flash", CancellationToken.None);
+
+        Assert.Contains("{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"\"},{\"type\":\"tool_use\"", handler.Captured);
+        // a failover re-route must see the client's own history
+        Assert.Single(req.Messages[1].Content.EnumerateArray());
+    }
+
     private sealed class CapturingHandler : HttpMessageHandler
     {
         public string? Captured;

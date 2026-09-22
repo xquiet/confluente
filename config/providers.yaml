@@ -22,6 +22,13 @@ deepseek:
   api_base: https://api.deepseek.com/anthropic
   wire: anthropic
   strip_thinking: false
+  # Keeping the blocks is not enough: thinking mode is on even with no
+  # `thinking` field, and every assistant tool_use turn must carry one — but
+  # Claude Code drops thinking from older turns, after a signature-rejection
+  # recovery, and from turns another provider answered after an auto
+  # re-route. An empty block satisfies the check (live-probed 2026-09-22;
+  # text-only turns need none), so the gateway backfills it.
+  backfill_thinking: true
   # DeepSeek compiles every tool-schema `pattern` and rejects the escapes
   # Claude Code ships — the Artifact tool's root carries `^[^\0]*$`, which
   # answers 400 "is not a \"regex\"" and kills the whole request (live-probed

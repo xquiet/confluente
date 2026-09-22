@@ -221,6 +221,24 @@ public sealed class ProviderDef
     /// the flag off and relay them verbatim.
     /// </remarks>
     public bool SanitizeSchema { get; set; }
+
+    /// <summary>
+    /// Whether the anthropic-native leg gives every assistant
+    /// <c>tool_use</c> turn that lacks a thinking block an empty one
+    /// (default <c>false</c>).
+    /// </summary>
+    /// <remarks>
+    /// DeepSeek runs thinking mode by default, even with no <c>thinking</c>
+    /// field, and then 400s any tool-use turn whose thinking was not passed
+    /// back. Claude Code drops thinking from history in several cases: older
+    /// turns, a signature rejection it recovers from, or turns answered by
+    /// another provider after an <c>auto</c> re-route. Keeping the blocks
+    /// (<see cref="StripThinking"/> off) can't bring back one the client
+    /// never sent. An empty block satisfies the check and thinking stays on.
+    /// Text-only turns are accepted without one, so they are left alone
+    /// (live-probed 2026-09-22).
+    /// </remarks>
+    public bool BackfillThinking { get; set; }
 }
 
 /// <summary>
