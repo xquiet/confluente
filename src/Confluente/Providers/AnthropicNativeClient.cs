@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 using Confluente.Wire;
 
@@ -389,6 +390,98 @@ public static class NativeRelay
         }).ToList();
         return originals;
     }
+
+    /// <summary>
+    /// Removes every <c>cache_control</c> member from the system prompt and
+    /// each message's content, returning the originals so the caller can
+    /// restore them after the wire call — same restore guarantee as every
+    /// other mutation here.
+    /// </summary>
+    /// <remarks>
+    /// Opt-in per provider (<c>strip_cache_control</c>): prompt caching is an
+    /// Anthropic-account feature, and Claude Code marks a cache breakpoint on
+    /// essentially every session's system prompt, so a provider whose
+    /// validator rejects an unrecognized field needs it gone rather than
+    /// found out live.
+    /// </remarks>
+    /// <param name="req">The request to rewrite in place; restored by the caller.</param>
+    /// <returns>
+    /// The original system element (or null when absent) and the original
+    /// content of every message, in message order.
+    /// </returns>
+    public static (JsonElement? System, List<(AnthropicMessage Msg, JsonElement Content)> Contents) StripCacheControl(
+        AnthropicRequest req)
+    {
+        JsonElement? savedSystem = null;
+        if (req.System is JsonElement sys)
+        {
+            savedSystem = sys;
+            req.System = StripCacheControlFromElement(sys);
+        }
+        var savedContents = new List<(AnthropicMessage, JsonElement)>();
+        foreach (var msg in req.Messages)
+        {
+            savedContents.Add((msg, msg.Content));
+            msg.Content = StripCacheControlFromElement(msg.Content);
+        }
+        return (savedSystem, savedContents);
+    }
+
+    private static JsonElement StripCacheControlFromElement(JsonElement el)
+    {
+        if (el.ValueKind is JsonValueKind.Undefined) return el;
+        var node = JsonNode.Parse(el.GetRawText());
+        if (node == null) return el;
+        RemoveCacheControl(node);
+        using var doc = JsonDocument.Parse(node.ToJsonString());
+        return doc.RootElement.Clone();
+    }
+
+    private static void RemoveCacheControl(JsonNode? node)
+    {
+        if (node is JsonObject obj)
+        {
+            obj.Remove("cache_control");
+            foreach (var key in obj.Select(kv => kv.Key).ToList())
+                RemoveCacheControl(obj[key]);
+        }
+        else if (node is JsonArray arr)
+        {
+            foreach (var item in arr) RemoveCacheControl(item);
+        }
+    }
+
+    /// <summary>
+    /// Injects an empty <c>signature</c> into any <c>thinking</c> content
+    /// block of a non-streaming response body that closed without one. An
+    /// unparseable or shapeless body is returned unchanged.
+    /// </summary>
+    /// <remarks>
+    /// Opt-in per provider (<c>synthesize_signatures</c>) — the streaming
+    /// counterpart is the signature-tracking block in
+    /// <see cref="AnthropicNativeClient.StreamAsync"/>. See
+    /// <see cref="ProviderDef.SynthesizeSignatures"/>.
+    /// </remarks>
+    public static string EnsureThinkingSignatures(string json)
+    {
+        try
+        {
+            var node = JsonNode.Parse(json);
+            if (node is not JsonObject obj || obj["content"] is not JsonArray content)
+                return json;
+            var changed = false;
+            foreach (var block in content)
+            {
+                if (block is JsonObject b && b["type"]?.GetValue<string>() == "thinking" && b["signature"] == null)
+                {
+                    b["signature"] = "";
+                    changed = true;
+                }
+            }
+            return changed ? node.ToJsonString() : json;
+        }
+        catch (JsonException) { return json; }
+    }
 }
 
 /// <summary>
@@ -468,6 +561,12 @@ public sealed class AnthropicNativeClient
     private readonly bool _repairToolInput;
     private readonly bool _sanitizeSchema;
     private readonly bool _backfillThinking;
+    private readonly bool _stripToolChoice;
+    private readonly bool _stripMetadata;
+    private readonly bool _stripCacheControl;
+    private readonly bool _synthesizeSignatures;
+    private readonly bool _sendAuthHeader;
+    private readonly bool _replayHeaders;
 
     /// <summary>Creates a client for one anthropic-wire provider.</summary>
     /// <param name="http">Shared HTTP client; its timeout should be infinite for streaming.</param>
@@ -494,9 +593,21 @@ public sealed class AnthropicNativeClient
     /// one. True for providers that demand thinking back on every tool-use
     /// turn (DeepSeek).
     /// </param>
+    /// <param name="stripToolChoice">See <see cref="ProviderDef.StripToolChoice"/>.</param>
+    /// <param name="stripMetadata">See <see cref="ProviderDef.StripMetadata"/>.</param>
+    /// <param name="stripCacheControl">See <see cref="ProviderDef.StripCacheControl"/>.</param>
+    /// <param name="synthesizeSignatures">See <see cref="ProviderDef.SynthesizeSignatures"/>.</param>
+    /// <param name="sendAuthHeader">
+    /// Whether an <c>Authorization: Bearer</c> header goes upstream at all.
+    /// False for an <c>auth: none</c> provider — an unauthenticated local
+    /// endpoint gets no credential, not an empty one.
+    /// </param>
+    /// <param name="replayHeaders">See <see cref="ProviderDef.AnthropicHeaders"/>.</param>
     public AnthropicNativeClient(HttpClient http, string apiBase, string apiKey,
         NativeRequestHeaders? headers = null, bool stripThinking = true, bool repairToolInput = false,
-        bool sanitizeSchema = false, bool backfillThinking = false)
+        bool sanitizeSchema = false, bool backfillThinking = false, bool stripToolChoice = false,
+        bool stripMetadata = false, bool stripCacheControl = false, bool synthesizeSignatures = false,
+        bool sendAuthHeader = true, bool replayHeaders = true)
     {
         _http = http;
         _apiBase = apiBase;
@@ -508,10 +619,17 @@ public sealed class AnthropicNativeClient
         _repairToolInput = repairToolInput;
         _sanitizeSchema = sanitizeSchema;
         _backfillThinking = backfillThinking;
+        _stripToolChoice = stripToolChoice;
+        _stripMetadata = stripMetadata;
+        _stripCacheControl = stripCacheControl;
+        _synthesizeSignatures = synthesizeSignatures;
+        _sendAuthHeader = sendAuthHeader;
+        _replayHeaders = replayHeaders;
     }
 
     private void ApplyHeaders(HttpRequestMessage request)
     {
+        if (!_replayHeaders) return;
         // x-app always goes upstream (the gateway presents as the Claude
         // Code client); beta/version only when the client sent something.
         request.Headers.TryAddWithoutValidation("x-app", _xApp);
@@ -521,11 +639,13 @@ public sealed class AnthropicNativeClient
 
     /// <summary>
     /// Serializes <paramref name="req"/> for the wire, applying the narrow
-    /// mutations the native leg needs — model id, an optional forced
+    /// mutations the native leg needs — model id (optionally a different
+    /// upstream name than the registry id), an optional forced
     /// <paramref name="stream"/> flag, <c>tool_choice</c> normalization, the
-    /// thinking strip, and (for providers whose validator compiles patterns)
-    /// tool-schema sanitization — then restores <paramref name="req"/> to
-    /// exactly its pre-call state before returning.
+    /// thinking strip, and every other opt-in per-provider mutation
+    /// (schema sanitization, tool_choice/metadata/cache_control stripping)
+    /// — then restores <paramref name="req"/> to exactly its pre-call state
+    /// before returning.
     /// </summary>
     /// <remarks>
     /// The restore is load-bearing, not cosmetic: two anthropic-wire providers
@@ -535,20 +655,33 @@ public sealed class AnthropicNativeClient
     /// (<c>strip_thinking: false</c>), which requires them back. Cloning the
     /// whole request for every attempt was the previous guarantee, at the cost
     /// of a full serialize plus deserialize of a multi-megabyte body; snapshot
-    /// and restore of the four touched fields keeps the same guarantee without
+    /// and restore of each touched field keeps the same guarantee without
     /// the second copy.
     /// </remarks>
     private static string SerializeForWire(AnthropicRequest req, string modelId, bool? stream, bool stripThinking,
-        bool sanitizeSchema = false, bool backfillThinking = false)
+        bool sanitizeSchema = false, bool backfillThinking = false, bool stripToolChoice = false,
+        bool stripMetadata = false, bool stripCacheControl = false, string? wireModelId = null)
     {
         var savedModel = req.Model;
         var savedStream = req.Stream;
         var savedToolChoice = req.ToolChoice;
+        var savedMetadata = req.Metadata;
         List<AnthropicTool>? savedTools = null;
         var savedContents = new List<(AnthropicMessage Msg, JsonElement Content)>();
+        JsonElement? savedSystem = null;
+        var savedCacheContents = new List<(AnthropicMessage Msg, JsonElement Content)>();
         try
         {
             NativeRelay.NormalizeToolChoice(req);
+            if (stripToolChoice) req.ToolChoice = null;
+            if (stripMetadata) req.Metadata = null;
+            // Cache-control strip runs over the request as the client sent
+            // it, before the thinking strip/backfill below touches assistant
+            // content — the two mutations are independent, and restoring
+            // this one last (see finally) puts the true original back
+            // regardless of what the thinking mutation did in between.
+            if (stripCacheControl)
+                (savedSystem, savedCacheContents) = NativeRelay.StripCacheControl(req);
             if (sanitizeSchema) savedTools = NativeRelay.SanitizeToolSchemas(req);
             if (stripThinking || backfillThinking)
                 foreach (var msg in req.Messages)
@@ -556,7 +689,7 @@ public sealed class AnthropicNativeClient
                         savedContents.Add((msg, msg.Content));
             if (stripThinking) NativeRelay.StripThinkingBlocks(req);
             else if (backfillThinking) NativeRelay.BackfillThinkingBlocks(req);
-            req.Model = modelId;
+            req.Model = wireModelId ?? modelId;
             if (stream is { } s) req.Stream = s;
             return JsonSerializer.Serialize(req, Json.Snake);
         }
@@ -565,8 +698,14 @@ public sealed class AnthropicNativeClient
             req.Model = savedModel;
             req.Stream = savedStream;
             req.ToolChoice = savedToolChoice;
+            req.Metadata = savedMetadata;
             if (savedTools != null) req.Tools = savedTools;
             foreach (var (msg, content) in savedContents) msg.Content = content;
+            if (stripCacheControl)
+            {
+                req.System = savedSystem;
+                foreach (var (msg, content) in savedCacheContents) msg.Content = content;
+            }
         }
     }
 
@@ -586,17 +725,24 @@ public sealed class AnthropicNativeClient
     /// <param name="modelId">Registry model id to send upstream and report back.</param>
     /// <param name="onEvent">Receives each relayed SSE event.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <param name="wireModelId">
+    /// The model name to send upstream, when it differs from
+    /// <paramref name="modelId"/> (<see cref="ModelDef.Upstream"/>). Null
+    /// sends <paramref name="modelId"/> itself — the historical behavior.
+    /// </param>
     /// <returns>Harvested input/output tokens, stop reason, and quota headers.</returns>
     /// <exception cref="UpstreamException">The provider returned a non-success status.</exception>
     public async Task<(int? Input, int? Output, string? StopReason, NativeQuota Quota)> StreamAsync(
-        AnthropicRequest req, string modelId, Func<string, string, Task> onEvent, CancellationToken ct)
+        AnthropicRequest req, string modelId, Func<string, string, Task> onEvent, CancellationToken ct,
+        string? wireModelId = null)
     {
         // SerializeForWire applies the narrow mutations (model id, tool_choice
         // normalization, thinking strip) and restores req before returning, so
         // the caller's request survives intact for a 429 failover re-route.
-        var body = SerializeForWire(req, modelId, stream: null, _stripThinking, _sanitizeSchema, _backfillThinking);
+        var body = SerializeForWire(req, modelId, stream: null, _stripThinking, _sanitizeSchema, _backfillThinking,
+            _stripToolChoice, _stripMetadata, _stripCacheControl, wireModelId);
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        if (_sendAuthHeader) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
         ApplyHeaders(request);
         request.Content = new StringContent(body, Encoding.UTF8, "application/json");
         using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, ct);
@@ -620,6 +766,17 @@ public sealed class AnthropicNativeClient
         var toolInput = new Dictionary<int, StringBuilder>();
         var toolNames = new Dictionary<int, string>();
 
+        // Signature tracking: a provider with partial thinking support can
+        // close a thinking block having never sent a signature_delta.
+        // Tracked the same way as tool-argument buffering above — per-index
+        // state built from content_block_start and consumed at
+        // content_block_stop — but independent of it: signature synthesis
+        // needs no tool schemas and must run even when repair_tool_input is
+        // off.
+        var thinkingBlocks = new HashSet<int>();
+        var sigSeen = new Dictionary<int, bool>();
+        var needsBlockTracking = toolSchemas.Count > 0 || _synthesizeSignatures;
+
         int? input = null, output = null;
         string? stop = null;
         await using var stream = await response.Content.ReadAsStreamAsync(ct);
@@ -635,12 +792,13 @@ public sealed class AnthropicNativeClient
                 {
                     var emit = true;
                     // Tool-argument repair is only possible when the request
-                    // actually carried tools with an object input_schema. Gate
-                    // the whole buffering path on that: providers with
-                    // repair_tool_input off (deepseek, kimi, qwen) pay no
-                    // per-event parse, and a malformed event passes through
-                    // untouched — the relay's contract — instead of throwing.
-                    if (toolSchemas.Count > 0)
+                    // actually carried tools with an object input_schema, and
+                    // signature synthesis is opt-in per provider. Gate the
+                    // whole buffering path on needing either: providers with
+                    // both off (deepseek, kimi, qwen) pay no per-event parse,
+                    // and a malformed event passes through untouched — the
+                    // relay's contract — instead of throwing.
+                    if (needsBlockTracking)
                     {
                         using var d = TryParse(data);
                         if (d != null)
@@ -649,27 +807,38 @@ public sealed class AnthropicNativeClient
                             if (evt == "content_block_start")
                             {
                                 if (root.TryGetProperty("content_block", out var cb) &&
-                                    cb.TryGetProperty("type", out var cbt) && cbt.GetString() == "tool_use")
+                                    cb.TryGetProperty("type", out var cbt))
                                 {
+                                    var cbType = cbt.GetString();
                                     var idx = root.GetProperty("index").GetInt32();
-                                    toolBlocks.Add(idx);
-                                    toolInput[idx] = new StringBuilder();
-                                    toolNames[idx] = cb.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "";
+                                    if (toolSchemas.Count > 0 && cbType == "tool_use")
+                                    {
+                                        toolBlocks.Add(idx);
+                                        toolInput[idx] = new StringBuilder();
+                                        toolNames[idx] = cb.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "";
+                                    }
+                                    if (_synthesizeSignatures && cbType == "thinking")
+                                    {
+                                        thinkingBlocks.Add(idx);
+                                        sigSeen[idx] = false;
+                                    }
                                 }
                             }
                             else if (evt == "content_block_delta")
                             {
-                                if (root.TryGetProperty("index", out var idxEl) && idxEl.ValueKind == JsonValueKind.Number)
+                                if (root.TryGetProperty("index", out var idxEl) && idxEl.ValueKind == JsonValueKind.Number &&
+                                    root.TryGetProperty("delta", out var dl) && dl.TryGetProperty("type", out var dlt))
                                 {
                                     var idx = idxEl.GetInt32();
-                                    if (toolBlocks.Contains(idx) &&
-                                        root.TryGetProperty("delta", out var dl) &&
-                                        dl.TryGetProperty("type", out var dlt) && dlt.GetString() == "input_json_delta" &&
+                                    var dType = dlt.GetString();
+                                    if (toolBlocks.Contains(idx) && dType == "input_json_delta" &&
                                         dl.TryGetProperty("partial_json", out var pj))
                                     {
                                         toolInput[idx].Append(pj.GetString());
                                         emit = false;
                                     }
+                                    if (thinkingBlocks.Contains(idx) && dType == "signature_delta")
+                                        sigSeen[idx] = true;
                                 }
                             }
                             else if (evt == "content_block_stop")
@@ -690,6 +859,18 @@ public sealed class AnthropicNativeClient
                                         toolBlocks.Remove(idx);
                                         toolInput.Remove(idx);
                                         toolNames.Remove(idx);
+                                    }
+                                    if (thinkingBlocks.Contains(idx))
+                                    {
+                                        if (!sigSeen.GetValueOrDefault(idx))
+                                            await onEvent("content_block_delta", JsonSerializer.Serialize(new
+                                            {
+                                                type = "content_block_delta",
+                                                index = idx,
+                                                delta = new { type = "signature_delta", signature = "" }
+                                            }));
+                                        thinkingBlocks.Remove(idx);
+                                        sigSeen.Remove(idx);
                                     }
                                 }
                             }
@@ -728,19 +909,25 @@ public sealed class AnthropicNativeClient
     /// <param name="req">The client's request; never mutated.</param>
     /// <param name="modelId">Registry model id to send upstream and report back.</param>
     /// <param name="ct">Cancellation token.</param>
+    /// <param name="wireModelId">
+    /// The model name to send upstream, when it differs from
+    /// <paramref name="modelId"/> (<see cref="ModelDef.Upstream"/>). Null
+    /// sends <paramref name="modelId"/> itself — the historical behavior.
+    /// </param>
     /// <returns>
     /// The rewritten response body, ready to write to the client, plus the
     /// harvested stop reason, token counts and quota headers.
     /// </returns>
     /// <exception cref="UpstreamException">The provider returned a non-success status.</exception>
     public async Task<(string Json, string? StopReason, int? Input, int? Output, NativeQuota Quota)> CompleteAsync(
-        AnthropicRequest req, string modelId, CancellationToken ct)
+        AnthropicRequest req, string modelId, CancellationToken ct, string? wireModelId = null)
     {
         // stream is forced false on the wire; req itself is restored, so the
         // caller keeps its stream flag for a failover re-route.
-        var outbound = SerializeForWire(req, modelId, stream: false, _stripThinking, _sanitizeSchema, _backfillThinking);
+        var outbound = SerializeForWire(req, modelId, stream: false, _stripThinking, _sanitizeSchema, _backfillThinking,
+            _stripToolChoice, _stripMetadata, _stripCacheControl, wireModelId);
         using var request = new HttpRequestMessage(HttpMethod.Post, _apiBase.TrimEnd('/') + "/v1/messages");
-        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
+        if (_sendAuthHeader) request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _apiKey);
         ApplyHeaders(request);
         request.Content = new StringContent(outbound, Encoding.UTF8, "application/json");
         using var response = await _http.SendAsync(request, ct);
@@ -752,7 +939,8 @@ public sealed class AnthropicNativeClient
         var quota = HarvestQuota(response);
         var body = await response.Content.ReadAsStringAsync(ct);
         var r = NativeRelay.RewriteCompletion(body, modelId);
-        return (r.Json, r.StopReason, r.Input, r.Output, quota);
+        var json = _synthesizeSignatures ? NativeRelay.EnsureThinkingSignatures(r.Json) : r.Json;
+        return (json, r.StopReason, r.Input, r.Output, quota);
     }
 
     private static int? RetryAfter(HttpResponseMessage response) =>

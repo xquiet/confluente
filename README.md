@@ -104,6 +104,7 @@ source "$HOME/Workspace/experiments/confluente/tools/ccgw.sh"   # add this line 
 | `cckimi` | `kimi-k3` | Kimi flagship pinned |
 | `ccqwenflash` | `qwen3.7-flash` | cheap flat leg — stand-in during DeepSeek peak hours |
 | `ccqwenmax` | `qwen3.8-max` | Qwen flagship pinned (expensive — extreme jobs only) |
+| `ccollama` | `ollama-local` | Local Ollama model pinned — see below |
 
 What they do: read `bind`/`token` from `config/gateway.yaml` (no secret is
 copied into the shell config), fail fast with a start hint if `/healthz`
@@ -117,6 +118,15 @@ Add a model with one line: `ccglm47() { _ccgw glm-4.7 "$@"; }`. Every provider
 goes through the gateway — a `ccdeepflash`/`ccdeeppro`/`ccqwenflash` left over
 in `~/.bashrc` from before it existed is shadowed by the sourced script, and
 can be deleted.
+
+**Local models (Ollama):** config-gated and off by default — `config/providers.yaml`
+and `config/models.yaml` ship an `ollama` provider block and a model entry
+commented out; uncomment both, `ollama pull` the model, restart the gateway.
+A local model is registered, advertised in `/v1/models`, and reachable by
+pin (`ccollama`, `/model <id>`, or `force`), but never picked by `auto` —
+`auto_eligible: false` in the entry keeps a `$0`-priced model from taking
+over cost-ranked routing the moment it exists. See
+[Configuration](docs/reference/configuration.md#local-models-ollama).
 
 ## Auto mode classifier
 

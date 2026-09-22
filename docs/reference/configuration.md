@@ -132,9 +132,11 @@ produces confusing 404s:
 `openai` (Chat Completions, translated) or `anthropic` (Messages, relayed).
 
 ### `auth`
-`key` (default) or `passthrough`. Passthrough forwards the client's OAuth
-bearer upstream; the provider key remains the fallback when the client sent
-none.
+`key` (default), `passthrough`, or `none`. Passthrough forwards the client's
+OAuth bearer upstream; the provider key remains the fallback when the client
+sent none. `none` is for an unauthenticated local endpoint — a local Ollama
+server validates no API key — and sends no `Authorization` header at all; see
+[Local models (Ollama)](#local-models-ollama) below.
 
 ### `key_env` / `key_file`
 See [Installation](../getting-started/installation.md#providing-api-keys).
@@ -167,6 +169,93 @@ alone (live-probed 2026-09-22). The caller's request is restored after
 serialization, so a failover to another provider sends the client's own
 history.
 
+### `anthropic_headers`
+Default `true`. Whether the `anthropic` wire replays the client's `x-app`,
+`anthropic-beta` and `anthropic-version` headers upstream. These headers make
+the request look like Claude Code talking to Anthropic; a provider with its
+own validator can reject a value it does not recognize. Set `false` for a
+provider that 400s on an unexpected header.
+
+### `strip_tool_choice`
+Default `false`. Whether the `anthropic` wire drops `tool_choice` from the
+outbound body. For a provider that does not support forcing or disabling
+individual tools.
+
+### `strip_metadata`
+Default `false`. Whether the `anthropic` wire drops `metadata` (e.g.
+`user_id`) from the outbound body.
+
+### `strip_cache_control`
+Default `false`. Whether the `anthropic` wire strips `cache_control` from the
+system prompt and every message's content blocks before relay. Claude Code
+marks a cache breakpoint on essentially every session; prompt caching is an
+Anthropic-account feature a third-party endpoint has no reason to implement.
+
+### `synthesize_signatures`
+Default `false`. Whether the `anthropic` wire synthesizes an empty
+`signature`/`signature_delta` for any `thinking` block the upstream closes
+without one. For a provider whose thinking support is partial.
+
+All four flags above are restored after serialization the same way
+`strip_thinking`/`backfill_thinking`/`sanitize_schema` are: the caller's
+request survives intact for a failover re-route to a provider with different
+settings.
+
+## Local models (Ollama)
+
+A local Ollama server (>= 0.14; probed against 0.32) speaks a subset of the
+Anthropic Messages API at `/v1/messages`, so it takes the `anthropic` wire —
+no translation layer, same relay every cloud anthropic-wire provider uses.
+Nothing about it is active until both a provider block and a model entry are
+configured; `providers.yaml` and `models.yaml` ship the whole thing commented
+out.
+
+```yaml
+# providers.yaml
+ollama:
+  api_base: http://localhost:11434
+  wire: anthropic
+  auth: none
+  strip_tool_choice: true
+  strip_metadata: true
+  strip_cache_control: true
+  synthesize_signatures: true
+```
+
+```yaml
+# models.yaml
+- id: ollama-local
+  provider: ollama
+  upstream: qwen3:8b        # ollama pull qwen3:8b; ollama list to see the tag
+  context: 32768             # ollama show qwen3:8b for the real number
+  auto_eligible: false
+  caps: [tool-use:basic]
+  prices: { cost_in: 0.0, cost_out: 0.0 }
+```
+
+Two things make a local model different from every other entry in the
+registry:
+
+- **`upstream`** — the model name *Ollama* knows, when it differs from the
+  registry `id` (see below). A local pull keeps its own tag (`qwen3:8b`); the
+  registry id is a stable name the gateway advertises regardless of which tag
+  is behind it.
+- **`auto_eligible: false`** — a `$0`-priced model wins the cost-ranked driver
+  every time, so without this the model would take over `auto` routing the
+  moment it's registered. `false` still advertises it in `/v1/models` and
+  still lets an explicit pin (a wrapper, `/model <id>`, the `force` CLI, or
+  `default_model`) reach it — it only drops out of the ranked candidate list.
+  Flip it to `true` once you actually want `auto` to consider it.
+
+`auth: none` sends no key and no `Authorization` header — safe for a loopback
+`api_base`, unsafe for anything else; the gateway warns at startup if
+`api_base` is not loopback. The other flags shown above default to the
+cautious side for a server whose Anthropic compatibility is a documented
+subset, not the real thing — `tool_choice`, `metadata` and `cache_control`
+are outside what Ollama's docs list as supported, and its thinking support is
+"basic". Flip a flag off once a live request proves the server tolerates that
+field.
+
 ## models.yaml
 
 A list. Order is irrelevant to routing.
@@ -191,8 +280,14 @@ A list. Order is irrelevant to routing.
 ```
 
 ### `id`
-Registry id. Also what is sent upstream and reported to clients — so it must be
-the provider's real model name.
+Registry id. Reported to clients, and sent upstream when `upstream` is unset —
+so with no `upstream`, it must be the provider's real model name.
+
+### `upstream`
+The model name the upstream itself knows, when it differs from `id`. Unset
+means they're the same (the historical behavior). For local models: the
+registry `id` the gateway advertises can stay stable while `upstream` names
+whatever tag you actually pulled.
 
 ### `provider`
 Key into `providers.yaml`. A model whose provider is not configured is silently
@@ -245,6 +340,14 @@ Eligible for zero-cost ranking in subscription mode.
 Registered but off: never advertised by `/v1/models`, never chosen by `auto`.
 An explicit pin still reaches it — the way to park a model without deleting its
 configuration.
+
+### `auto_eligible`
+Default `true`. Whether the two-driver `auto` router may pick this model.
+Unlike `disabled`, an ineligible model still appears in `/v1/models` and is
+still reachable by an explicit pin — this only removes it from the ranked
+candidate list. Exists for `$0`-priced local models: without it, a free model
+would win `auto`'s cost ranking on every request the moment it's registered.
+See [Local models (Ollama)](#local-models-ollama).
 
 ## prices.overrides.yaml
 

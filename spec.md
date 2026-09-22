@@ -439,10 +439,16 @@ restores two-driver routing.
 | M2 | **Key vault + failover + ledger.** 3 pools, quarantine/rotation, fallback re-filter, `/stats`, drift reconciliation | Revoked key on one provider → failover to next eligible provider, no client-visible crash; ledger shows per-session cost |
 | M3 | **Complexity.** Tier A on, Tier C escalation on, Tier B judge opt-in, calibration report | Complex task (tools + >32K prompt) never lands on `tool-use:basic`; 3 consecutive tool failures escalate the session |
 
-**Phase 2 backlog (deferred):** local Ollama ≥ 0.14 (Anthropic-native) and
-llama.cpp legs, local `count_tokens`, abort propagation, `auto-local` /
-`auto-cloud` virtuals. Machine prerequisite: ollama/llama.cpp binaries + a
-working NVIDIA driver (currently absent: `nvidia-smi` fails).
+**Phase 2 backlog (deferred):** the local Ollama ≥ 0.14 Anthropic-native leg
+shipped 2026-09-22, config-gated (`auth: none`, `auto_eligible: false`,
+commented out by default — see `docs/reference/configuration.md#local-models-ollama`).
+Still deferred: a llama.cpp leg, local `count_tokens`, abort propagation,
+`auto-local` / `auto-cloud` virtuals (today a local model is pin-only, never
+an `auto` candidate — the virtuals would let `auto` prefer local capacity
+without a full opt-in). Machine prerequisite for a local leg to actually
+route anywhere: a running Ollama server with a model pulled (`ollama pull`) —
+GPU is not required for a small model but a working NVIDIA driver
+(`nvidia-smi`) makes larger local models practical.
 
 ## 7. Risks & mitigations
 
