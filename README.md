@@ -142,6 +142,22 @@ The gateway supports these requests natively:
 No client-side workaround needed; all permission modes work through the
 gateway.
 
+**Server-side checks** ([classifier billing](https://code.claude.com/docs/en/auto-mode-classifier-billing)):
+Claude Code 2.1.278+ asks the server to run these checks inside the session's
+own requests (the `safeguards` request field, answered in `safeguard_results`),
+and doesn't bill them. Only Anthropic can run them. On the anthropic leg the
+gateway forwards `safeguards` and relays `safeguard_results` unchanged. DeepSeek,
+Z.ai, Kimi and Qwen can't run them. The static wrappers and `confluente-claude`
+therefore export `CLAUDE_CODE_AUTO_MODE_SERVER=0`, which stops Claude Code
+asking and suppresses the "this session isn't eligible" notice. Subscription
+sessions (`ccclaude`, `confluente-claude -s`) leave it unset, because their
+requests can reach Anthropic.
+
+Upstream 400s reach the client as 400s carrying the upstream's `error.message`
+(scrubbed). Claude Code recovers from some rejections, such as thinking
+signatures or a rejected `thinking` field, by matching that wording. A generic
+529 hid it and was retried ten times.
+
 ## Forcing a model
 
 | Lever | How | Scope |
