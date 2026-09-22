@@ -89,6 +89,14 @@ Beyond `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, each wrapper exports:
 `CLAUDE_CODE_EFFORT_LEVEL=max`
 :   A client-side setting, unrelated to routing.
 
+`CLAUDE_CODE_AUTO_MODE_SERVER=0`
+:   Auto mode's server-side safety checks can run only on an Anthropic
+    upstream, and a static session never reaches one. This setting stops
+    Claude Code asking for them and suppresses the "this session isn't
+    eligible" notice. Auto mode keeps working with its own classifier
+    requests. The subscription wrapper unsets it
+    ([classifier billing](https://code.claude.com/docs/en/auto-mode-classifier-billing)).
+
 ## The subscription wrapper
 
 `ccclaude` is different in one important way: it **unsets**

@@ -57,6 +57,14 @@ _ccgw() {
     # static mode: the token is the bearer, so the side header is redundant —
     # drop any left over from a subscription wrapper in the same shell.
     unset ANTHROPIC_CUSTOM_HEADERS
+    # Auto-mode server checks need an Anthropic upstream to run them, and a
+    # static session never reaches one (the gateway holds no Anthropic key).
+    # Asking anyway only earns the "this session isn't eligible" notice, so
+    # tell Claude Code up front — the documented setting for gateways that
+    # can't provide the checks (code.claude.com/docs/en/auto-mode-classifier-billing).
+    # Auto mode keeps working on its own classifier requests, which the
+    # gateway routes like any other.
+    export CLAUDE_CODE_AUTO_MODE_SERVER=0
 
     export ANTHROPIC_MODEL="$model"
     export ANTHROPIC_SMALL_FAST_MODEL="auto"
@@ -101,6 +109,9 @@ ccclaude() {
     export ANTHROPIC_BASE_URL="$base"
     unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
     export ANTHROPIC_CUSTOM_HEADERS="X-Confluente-Token: $token"
+    # A subscription session does reach Anthropic, which runs the auto-mode
+    # checks server-side; drop any opt-out left by a static wrapper.
+    unset CLAUDE_CODE_AUTO_MODE_SERVER
 
     export ANTHROPIC_MODEL="auto"
     export ANTHROPIC_SMALL_FAST_MODEL="auto"

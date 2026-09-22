@@ -206,6 +206,9 @@ if [ "$CC_SUB" -eq 1 ]; then
     # public), so the gateway token rides alongside it in X-Confluente-Token.
     unset ANTHROPIC_AUTH_TOKEN ANTHROPIC_API_KEY
     export ANTHROPIC_CUSTOM_HEADERS="X-Confluente-Token: $CC_TOKEN"
+    # Anthropic runs the auto-mode checks server-side here; honor no
+    # inherited opt-out.
+    unset CLAUDE_CODE_AUTO_MODE_SERVER
     export ANTHROPIC_MODEL="$CC_MODEL"
     export ANTHROPIC_SMALL_FAST_MODEL=auto
     export ANTHROPIC_DEFAULT_OPUS_MODEL=auto
@@ -217,6 +220,14 @@ else
     unset ANTHROPIC_CUSTOM_HEADERS
     export ANTHROPIC_MODEL="$CC_MODEL"
     export ANTHROPIC_SMALL_FAST_MODEL=auto
+    # Auto-mode server checks need an Anthropic upstream to run them, and a
+    # static session never reaches one (the gateway holds no Anthropic key).
+    # Asking anyway only earns the "this session isn't eligible" notice, so
+    # tell Claude Code up front — the documented setting for gateways that
+    # can't provide the checks (code.claude.com/docs/en/auto-mode-classifier-billing).
+    # Auto mode keeps working on its own classifier requests, which the
+    # gateway routes like any other.
+    export CLAUDE_CODE_AUTO_MODE_SERVER=0
 fi
 
 # "auto" and registry ids are unknown names to Claude Code — don't let the
