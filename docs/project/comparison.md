@@ -1,5 +1,9 @@
 # Confluente compared to other gateways
 
+Which *client* can talk to Confluente is a separate question from which
+*rival* exists — see [Clients other than Claude Code](clients.md) for the
+agent-client compatibility matrix.
+
 Facts in this page were checked against primary sources (official docs,
 GitHub, PyPI) on **2026-09-09**. Claims that could not be verified are marked
 *(unverified)*. Tools move fast — re-check before relying on a specific

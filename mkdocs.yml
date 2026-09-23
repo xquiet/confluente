@@ -75,6 +75,7 @@ nav:
       - Security: operations/security.md
   - Project:
       - Compared to other gateways: project/comparison.md
+      - Clients other than Claude Code: project/clients.md
       - Contributing: project/contributing.md
       - Licensing: project/licensing.md
 
