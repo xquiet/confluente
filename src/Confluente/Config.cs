@@ -306,6 +306,23 @@ public sealed class ProviderDef
     /// the shape without claiming a signature no upstream produced.
     /// </remarks>
     public bool SynthesizeSignatures { get; set; }
+
+    /// <summary>
+    /// Whether the anthropic-native leg converts an inline tool call — the
+    /// call serialized as a <c>text</c> block instead of a <c>tool_use</c>
+    /// block — into a real tool-use response (default <c>false</c>).
+    /// </summary>
+    /// <remarks>
+    /// Small local models advertising <c>tools</c> (qwen2.5-coder on Ollama,
+    /// caught live 2026-09-23) answer a tool-capable prompt with
+    /// <c>{"name": "Bash run a shell command", "arguments": {…}}</c> as plain
+    /// text. Claude Code parses that as a malformed tool call and surfaces
+    /// <c>{"name": "None", "arguments": null}</c>. Conversion is conservative:
+    /// it only fires when the request carried tools, the message is exactly
+    /// one text block, and the emitted name resolves to one of those tools —
+    /// so an ordinary JSON answer is never rewritten.
+    /// </remarks>
+    public bool InlineToolCalls { get; set; }
 }
 
 /// <summary>
