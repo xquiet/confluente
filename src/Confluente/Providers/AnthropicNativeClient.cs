@@ -190,6 +190,111 @@ public static class NativeRelay
             : null;
 
     /// <summary>
+    /// Matches a model's inline tool-call JSON against the request's tools and
+    /// returns the resolved tool name plus the argument JSON, or null when the
+    /// text is not a call this request could execute.
+    /// </summary>
+    /// <remarks>
+    /// Some local models (qwen2.5-coder on the Ollama anthropic leg) answer a
+    /// tool-capable prompt with the call serialized as a TEXT block —
+    /// <c>{"name": "Bash run a shell command", "arguments": {"command": "ls"}}</c> —
+    /// instead of a <c>tool_use</c> block. Claude Code's client then parses
+    /// that text as a malformed tool call (name <c>None</c>, null arguments).
+    /// This matcher is deliberately conservative: it only fires when the
+    /// emitted name resolves to a tool the request actually defined, so
+    /// ordinary JSON answers pass through untouched.
+    /// <para>
+    /// Name resolution tries, in order: exact match; the text up to the first
+    /// whitespace (models glue the description onto the name); the longest
+    /// defined tool name that prefixes the emitted string.
+    /// </para>
+    /// </remarks>
+    /// <param name="text">The whole text block the model emitted.</param>
+    /// <param name="toolNames">Tool names from the client's request.</param>
+    public static (string Name, string Args)? MatchInlineToolCall(string text, IEnumerable<string> toolNames)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(text);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("name", out var nm) || nm.ValueKind != JsonValueKind.String)
+                return null;
+            var emitted = nm.GetString();
+            if (string.IsNullOrWhiteSpace(emitted)) return null;
+            var resolved = ResolveToolName(emitted.Trim(), toolNames);
+            if (resolved == null) return null;
+            return (resolved, ExtractToolArgs(root));
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static string? ResolveToolName(string emitted, IEnumerable<string> toolNames)
+    {
+        foreach (var t in toolNames)
+            if (t == emitted) return t;
+        var ws = emitted.IndexOfAny([' ', '\n', '\t']);
+        if (ws > 0)
+        {
+            var head = emitted[..ws];
+            foreach (var t in toolNames)
+                if (t == head) return t;
+        }
+        string? best = null;
+        foreach (var t in toolNames)
+            if (emitted.StartsWith(t, StringComparison.Ordinal) && (best == null || t.Length > best.Length))
+                best = t;
+        return best;
+    }
+
+    private static string ExtractToolArgs(JsonElement root)
+    {
+        foreach (var key in new[] { "arguments", "input" })
+        {
+            if (!root.TryGetProperty(key, out var v)) continue;
+            if (v.ValueKind == JsonValueKind.Object) return v.GetRawText();
+            if (v.ValueKind == JsonValueKind.String) return v.GetString() ?? "{}";
+        }
+        // arguments: null (or absent) is a call with empty input
+        return "{}";
+    }
+
+    /// <summary>
+    /// Rewrites a non-streaming Messages body whose only content block is an
+    /// inline tool-call text into a proper <c>tool_use</c> response.
+    /// </summary>
+    /// <returns>The rewritten body, or null when no conversion applies.</returns>
+    public static string? ConvertInlineToolCall(string body, IEnumerable<string> toolNames)
+    {
+        try
+        {
+            var node = JsonNode.Parse(body);
+            if (node is not JsonObject obj) return null;
+            if (obj["content"] is not JsonArray content || content.Count != 1) return null;
+            if (content[0] is not JsonObject block || block["type"]?.GetValue<string>() != "text") return null;
+            var text = block["text"]?.GetValue<string>()?.Trim();
+            if (text == null) return null;
+            var match = MatchInlineToolCall(text, toolNames);
+            if (match == null) return null;
+            var (name, args) = match.Value;
+            JsonNode? argsNode = null;
+            try { argsNode = JsonNode.Parse(args); } catch (JsonException) { }
+            content[0] = new JsonObject
+            {
+                ["type"] = "tool_use",
+                ["id"] = ToolUseId(),
+                ["name"] = name,
+                ["input"] = argsNode ?? new JsonObject()
+            };
+            obj["stop_reason"] = "tool_use";
+            return obj.ToJsonString(Json.Snake);
+        }
+        catch (JsonException) { return null; }
+    }
+
+    private static string ToolUseId() => "toolu_" + Guid.NewGuid().ToString("N")[..8];
+
+    /// <summary>
     /// Repairs a tool call's arguments when the model JSON-encoded a container
     /// (array or object) into a string field whose schema expects that
     /// container.
@@ -565,6 +670,7 @@ public sealed class AnthropicNativeClient
     private readonly bool _stripMetadata;
     private readonly bool _stripCacheControl;
     private readonly bool _synthesizeSignatures;
+    private readonly bool _inlineToolCalls;
     private readonly bool _sendAuthHeader;
     private readonly bool _replayHeaders;
 
@@ -597,6 +703,7 @@ public sealed class AnthropicNativeClient
     /// <param name="stripMetadata">See <see cref="ProviderDef.StripMetadata"/>.</param>
     /// <param name="stripCacheControl">See <see cref="ProviderDef.StripCacheControl"/>.</param>
     /// <param name="synthesizeSignatures">See <see cref="ProviderDef.SynthesizeSignatures"/>.</param>
+    /// <param name="inlineToolCalls">See <see cref="ProviderDef.InlineToolCalls"/>.</param>
     /// <param name="sendAuthHeader">
     /// Whether an <c>Authorization: Bearer</c> header goes upstream at all.
     /// False for an <c>auth: none</c> provider — an unauthenticated local
@@ -607,7 +714,7 @@ public sealed class AnthropicNativeClient
         NativeRequestHeaders? headers = null, bool stripThinking = true, bool repairToolInput = false,
         bool sanitizeSchema = false, bool backfillThinking = false, bool stripToolChoice = false,
         bool stripMetadata = false, bool stripCacheControl = false, bool synthesizeSignatures = false,
-        bool sendAuthHeader = true, bool replayHeaders = true)
+        bool inlineToolCalls = false, bool sendAuthHeader = true, bool replayHeaders = true)
     {
         _http = http;
         _apiBase = apiBase;
@@ -623,6 +730,7 @@ public sealed class AnthropicNativeClient
         _stripMetadata = stripMetadata;
         _stripCacheControl = stripCacheControl;
         _synthesizeSignatures = synthesizeSignatures;
+        _inlineToolCalls = inlineToolCalls;
         _sendAuthHeader = sendAuthHeader;
         _replayHeaders = replayHeaders;
     }
@@ -779,59 +887,59 @@ public sealed class AnthropicNativeClient
 
         int? input = null, output = null;
         string? stop = null;
-        await using var stream = await response.Content.ReadAsStreamAsync(ct);
-        using var reader = new StreamReader(stream);
-        string? evt = null, data = null;
-        while (true)
+        // Inline-tool-call buffering: a flagged model can answer with the
+        // tool call serialized as one TEXT block (see
+        // NativeRelay.MatchInlineToolCall). The whole message must arrive
+        // before the conversion decision, so events are collected and
+        // replayed after EOF. Only active when the request carried tools —
+        // a plain chat answer is never converted.
+        var inlineBuffered = _inlineToolCalls && req.Tools is { Count: > 0 };
+        var buffered = inlineBuffered ? new List<(string Evt, string Data)>() : null;
+
+        async Task ProcessEvent(string evt, string data)
         {
-            var line = await reader.ReadLineAsync(ct);
-            if (line == null) break;
-            if (line.Length == 0)
+            var emit = true;
+            // Tool-argument repair is only possible when the request
+            // actually carried tools with an object input_schema, and
+            // signature synthesis is opt-in per provider. Gate the
+            // whole buffering path on needing either: providers with
+            // both off (deepseek, kimi, qwen) pay no per-event parse,
+            // and a malformed event passes through untouched — the
+            // relay's contract — instead of throwing.
+            if (needsBlockTracking)
             {
-                if (evt != null && data != null)
+                using var d = TryParse(data);
+                if (d != null)
                 {
-                    var emit = true;
-                    // Tool-argument repair is only possible when the request
-                    // actually carried tools with an object input_schema, and
-                    // signature synthesis is opt-in per provider. Gate the
-                    // whole buffering path on needing either: providers with
-                    // both off (deepseek, kimi, qwen) pay no per-event parse,
-                    // and a malformed event passes through untouched — the
-                    // relay's contract — instead of throwing.
-                    if (needsBlockTracking)
+                    var root = d.RootElement;
+                    if (evt == "content_block_start")
                     {
-                        using var d = TryParse(data);
-                        if (d != null)
+                        if (root.TryGetProperty("content_block", out var cb) &&
+                            cb.TryGetProperty("type", out var cbt))
                         {
-                            var root = d.RootElement;
-                            if (evt == "content_block_start")
+                            var cbType = cbt.GetString();
+                            var idx = root.GetProperty("index").GetInt32();
+                            if (toolSchemas.Count > 0 && cbType == "tool_use")
                             {
-                                if (root.TryGetProperty("content_block", out var cb) &&
-                                    cb.TryGetProperty("type", out var cbt))
-                                {
-                                    var cbType = cbt.GetString();
-                                    var idx = root.GetProperty("index").GetInt32();
-                                    if (toolSchemas.Count > 0 && cbType == "tool_use")
-                                    {
-                                        toolBlocks.Add(idx);
-                                        toolInput[idx] = new StringBuilder();
-                                        toolNames[idx] = cb.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "";
-                                    }
-                                    if (_synthesizeSignatures && cbType == "thinking")
-                                    {
-                                        thinkingBlocks.Add(idx);
-                                        sigSeen[idx] = false;
-                                    }
-                                }
+                                toolBlocks.Add(idx);
+                                toolInput[idx] = new StringBuilder();
+                                toolNames[idx] = cb.TryGetProperty("name", out var nm) ? nm.GetString() ?? "" : "";
                             }
-                            else if (evt == "content_block_delta")
+                            if (_synthesizeSignatures && cbType == "thinking")
                             {
-                                if (root.TryGetProperty("index", out var idxEl) && idxEl.ValueKind == JsonValueKind.Number &&
-                                    root.TryGetProperty("delta", out var dl) && dl.TryGetProperty("type", out var dlt))
-                                {
-                                    var idx = idxEl.GetInt32();
-                                    var dType = dlt.GetString();
-                                    if (toolBlocks.Contains(idx) && dType == "input_json_delta" &&
+                                thinkingBlocks.Add(idx);
+                                sigSeen[idx] = false;
+                            }
+                        }
+                    }
+                    else if (evt == "content_block_delta")
+                    {
+                        if (root.TryGetProperty("index", out var idxEl) && idxEl.ValueKind == JsonValueKind.Number &&
+                            root.TryGetProperty("delta", out var dl) && dl.TryGetProperty("type", out var dlt))
+                        {
+                            var idx = idxEl.GetInt32();
+                            var dType = dlt.GetString();
+                            if (toolBlocks.Contains(idx) && dType == "input_json_delta" &&
                                         dl.TryGetProperty("partial_json", out var pj))
                                     {
                                         toolInput[idx].Append(pj.GetString());
@@ -877,13 +985,28 @@ public sealed class AnthropicNativeClient
                         }
                     }
 
-                    var r = NativeRelay.RewriteEvent(evt, data, modelId);
-                    // Z.ai reports 0 in message_start and the real counts in
-                    // message_delta — treat 0 as "not yet known".
-                    if (r.Input is int i && i > 0) input = i;
-                    if (r.Output is int o && o > 0) output = o;
-                    stop ??= r.StopReason;
-                    if (emit) await onEvent(evt, r.Data);
+            var r = NativeRelay.RewriteEvent(evt, data, modelId);
+            // Z.ai reports 0 in message_start and the real counts in
+            // message_delta — treat 0 as "not yet known".
+            if (r.Input is int i && i > 0) input = i;
+            if (r.Output is int o && o > 0) output = o;
+            stop ??= r.StopReason;
+            if (emit) await onEvent(evt, r.Data);
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(ct);
+        using var reader = new StreamReader(stream);
+        string? evt = null, data = null;
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(ct);
+            if (line == null) break;
+            if (line.Length == 0)
+            {
+                if (evt != null && data != null)
+                {
+                    if (buffered != null) buffered.Add((evt, data));
+                    else await ProcessEvent(evt, data);
                 }
                 evt = null;
                 data = null;
@@ -893,13 +1016,98 @@ public sealed class AnthropicNativeClient
         }
         if (evt != null && data != null) // no trailing blank line
         {
-            var r = NativeRelay.RewriteEvent(evt, data, modelId);
-            if (r.Input is int i && i > 0) input = i;
-            if (r.Output is int o && o > 0) output = o;
-            stop ??= r.StopReason;
-            await onEvent(evt, r.Data);
+            if (buffered != null) buffered.Add((evt, data));
+            else await ProcessEvent(evt, data);
+        }
+        if (buffered != null)
+        {
+            foreach (var (e, d) in ConvertInlineStream(buffered, req.Tools!, modelId))
+                await ProcessEvent(e, d);
         }
         return (input, output, stop, quota);
+    }
+
+    /// <summary>
+    /// Replaces a single-text-block message whose text is an inline tool call
+    /// (see <see cref="NativeRelay.MatchInlineToolCall"/>) with the equivalent
+    /// <c>tool_use</c> event sequence. Returns the events unchanged when no
+    /// conversion applies.
+    /// </summary>
+    private static List<(string Evt, string Data)> ConvertInlineStream(
+        List<(string Evt, string Data)> events, List<AnthropicTool> tools, string modelId)
+    {
+        // Walk the buffered events once: count blocks and collect the text of
+        // a single text block. Anything but exactly one text block is left
+        // alone — a mixed answer is a real answer, not a malformed tool call.
+        var blocks = new Dictionary<int, string>();
+        var text = new Dictionary<int, StringBuilder>();
+        var hasToolUse = false;
+        foreach (var (evt, data) in events)
+        {
+            using var d = TryParse(data);
+            if (d == null) continue;
+            var root = d.RootElement;
+            if (evt == "content_block_start" && root.TryGetProperty("index", out var i0) &&
+                root.TryGetProperty("content_block", out var cb) && cb.TryGetProperty("type", out var t0))
+            {
+                var type = t0.GetString();
+                if (type == "tool_use") { hasToolUse = true; break; }
+                blocks[i0.GetInt32()] = type ?? "";
+            }
+            else if (evt == "content_block_delta" && root.TryGetProperty("index", out var i1) &&
+                     root.TryGetProperty("delta", out var dl) && dl.TryGetProperty("type", out var t1) &&
+                     t1.GetString() == "text_delta" && dl.TryGetProperty("text", out var tx))
+            {
+                var idx = i1.GetInt32();
+                if (blocks.TryGetValue(idx, out var bt) && bt == "text")
+                {
+                    if (!text.TryGetValue(idx, out var sb)) text[idx] = sb = new StringBuilder();
+                    sb.Append(tx.GetString());
+                }
+            }
+        }
+        if (hasToolUse || blocks.Count != 1 || !text.TryGetValue(blocks.Keys.First(), out var body)) return events;
+        var match = NativeRelay.MatchInlineToolCall(body.ToString().Trim(), tools.Select(t => t.Name));
+        if (match == null) return events;
+        var (name, args) = match.Value;
+        var start = new
+        {
+            type = "content_block_start",
+            index = 0,
+            content_block = new { type = "tool_use", id = "toolu_" + Guid.NewGuid().ToString("N")[..8], name, input = new { } }
+        };
+        var delta = new
+        {
+            type = "content_block_delta",
+            index = 0,
+            delta = new { type = "input_json_delta", partial_json = args }
+        };
+        var stopBlk = new { type = "content_block_stop", index = 0 };
+        var converted = new List<(string Evt, string Data)>
+        {
+            ("content_block_start", JsonSerializer.Serialize(start, Json.Snake)),
+            ("content_block_delta", JsonSerializer.Serialize(delta, Json.Snake)),
+            ("content_block_stop", JsonSerializer.Serialize(stopBlk, Json.Snake))
+        };
+        // Keep message_start (usage, rewritten model id happens later in
+        // ProcessEvent) and message_stop; force stop_reason to tool_use.
+        foreach (var (evt, data) in events)
+        {
+            if (evt == "message_start" || evt == "message_stop") converted.Add((evt, data));
+            if (evt == "message_delta")
+            {
+                using var d = TryParse(data);
+                if (d != null)
+                {
+                    var node = JsonNode.Parse(d.RootElement.GetRawText()) as JsonObject;
+                    if (node?["delta"] is JsonObject deltaObj) deltaObj["stop_reason"] = "tool_use";
+                    if (node != null) converted.Add((evt, node.ToJsonString(Json.Snake)));
+                    else converted.Add((evt, data));
+                }
+                else converted.Add((evt, data));
+            }
+        }
+        return converted;
     }
 
     /// <summary>
@@ -940,7 +1148,14 @@ public sealed class AnthropicNativeClient
         var body = await response.Content.ReadAsStringAsync(ct);
         var r = NativeRelay.RewriteCompletion(body, modelId);
         var json = _synthesizeSignatures ? NativeRelay.EnsureThinkingSignatures(r.Json) : r.Json;
-        return (json, r.StopReason, r.Input, r.Output, quota);
+        var stopReason = r.StopReason;
+        if (_inlineToolCalls && req.Tools is { Count: > 0 } &&
+            NativeRelay.ConvertInlineToolCall(json, req.Tools.Select(t => t.Name)) is { } converted)
+        {
+            json = converted;
+            stopReason = "tool_use";
+        }
+        return (json, stopReason, r.Input, r.Output, quota);
     }
 
     private static int? RetryAfter(HttpResponseMessage response) =>

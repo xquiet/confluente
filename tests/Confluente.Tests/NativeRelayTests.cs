@@ -823,4 +823,79 @@ public class NativeRelayTests
         Assert.False(handler.Headers!.Contains("anthropic-beta"));
         Assert.False(handler.Headers!.Contains("anthropic-version"));
     }
+
+    // ---- inline tool calls (qwen2.5-coder on the Ollama leg) ----
+
+    [Fact]
+    public void MatchInlineToolCall_NameGluedToDescription_ResolvesToDefinedTool()
+    {
+        // Caught live 2026-09-23: qwen2.5-coder emits the tool name with its
+        // description appended, as a text block.
+        var m = NativeRelay.MatchInlineToolCall(
+            "{\"name\": \"Bash run a shell command\", \"arguments\": {\"command\": \"ls\"}}",
+            ["Bash", "Read"]);
+        Assert.NotNull(m);
+        Assert.Equal("Bash", m!.Value.Name);
+        Assert.Contains("\"command\"", m.Value.Args);
+    }
+
+    [Fact]
+    public void MatchInlineToolCall_ExactName_Resolves()
+    {
+        var m = NativeRelay.MatchInlineToolCall(
+            "{\"name\": \"Read\", \"arguments\": {\"file_path\": \"/tmp/x\"}}", ["Bash", "Read"]);
+        Assert.Equal("Read", m!.Value.Name);
+    }
+
+    [Fact]
+    public void MatchInlineToolCall_UnknownName_DoesNotFire()
+    {
+        // A JSON answer that happens to have a `name` field is not a tool call.
+        Assert.Null(NativeRelay.MatchInlineToolCall(
+            "{\"name\": \"Matteo\", \"arguments\": {\"x\": 1}}", ["Bash", "Read"]));
+    }
+
+    [Fact]
+    public void MatchInlineToolCall_NotJsonOrNoName_DoesNotFire()
+    {
+        Assert.Null(NativeRelay.MatchInlineToolCall("here are the files: a, b", ["Bash"]));
+        Assert.Null(NativeRelay.MatchInlineToolCall("{\"result\": 4}", ["Bash"]));
+    }
+
+    [Fact]
+    public void MatchInlineToolCall_NullArguments_YieldsEmptyInput()
+    {
+        var m = NativeRelay.MatchInlineToolCall("{\"name\": \"Bash\", \"arguments\": null}", ["Bash"]);
+        Assert.Equal("{}", m!.Value.Args);
+    }
+
+    [Fact]
+    public void ConvertInlineToolCall_RewritesSingleTextBlockIntoToolUse()
+    {
+        var body = "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"ollama-coder\"," +
+                   "\"content\":[{\"type\":\"text\",\"text\":\"{\\\"name\\\": \\\"Bash run a shell command\\\", " +
+                   "\\\"arguments\\\": {\\\"command\\\": \\\"ls\\\"}}\"}],\"stop_reason\":\"end_turn\"}";
+        var converted = NativeRelay.ConvertInlineToolCall(body, ["Bash"]);
+        Assert.NotNull(converted);
+        Assert.Contains("\"type\":\"tool_use\"", converted);
+        Assert.Contains("\"name\":\"Bash\"", converted);
+        Assert.Contains("\"command\":\"ls\"", converted);
+        Assert.Contains("\"stop_reason\":\"tool_use\"", converted);
+        Assert.DoesNotContain("\"type\":\"text\"", converted);
+    }
+
+    [Fact]
+    public void ConvertInlineToolCall_RealAnswer_LeftAlone()
+    {
+        var body = "{\"content\":[{\"type\":\"text\",\"text\":\"The files are a and b.\"}],\"stop_reason\":\"end_turn\"}";
+        Assert.Null(NativeRelay.ConvertInlineToolCall(body, ["Bash"]));
+    }
+
+    [Fact]
+    public void ConvertInlineToolCall_AlreadyToolUse_LeftAlone()
+    {
+        var body = "{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{}}]," +
+                   "\"stop_reason\":\"tool_use\"}";
+        Assert.Null(NativeRelay.ConvertInlineToolCall(body, ["Bash"]));
+    }
 }

@@ -775,7 +775,8 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
             var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders,
                 provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema, provider.BackfillThinking,
                 provider.StripToolChoice, provider.StripMetadata, provider.StripCacheControl,
-                provider.SynthesizeSignatures, sendAuthHeader: provider.Auth != "none", replayHeaders: provider.AnthropicHeaders);
+                provider.SynthesizeSignatures, provider.InlineToolCalls,
+                sendAuthHeader: provider.Auth != "none", replayHeaders: provider.AnthropicHeaders);
             if (req.Stream == true)
             {
                 var (upIn, upOut, upStop, quota) = await native.StreamAsync(req, modelId, (n, d) =>
@@ -868,7 +869,8 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         var native = new AnthropicNativeClient(http, provider.ApiBase, apiKey, nativeHeaders,
             provider.StripThinking, provider.RepairToolInput, provider.SanitizeSchema, provider.BackfillThinking,
             provider.StripToolChoice, provider.StripMetadata, provider.StripCacheControl,
-            provider.SynthesizeSignatures, sendAuthHeader: provider.Auth != "none", replayHeaders: provider.AnthropicHeaders);
+            provider.SynthesizeSignatures, provider.InlineToolCalls,
+            sendAuthHeader: provider.Auth != "none", replayHeaders: provider.AnthropicHeaders);
         if (req.Stream == true)
         {
             ctx.Response.StatusCode = (int)HttpStatusCode.OK;

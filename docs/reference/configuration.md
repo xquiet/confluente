@@ -203,10 +203,26 @@ Default `false`. Whether the `anthropic` wire synthesizes an empty
 `signature`/`signature_delta` for any `thinking` block the upstream closes
 without one. For a provider whose thinking support is partial.
 
+### `inline_tool_calls`
+Default `false`. Whether the `anthropic` wire converts a tool call the model
+serialized as a `text` block into a real `tool_use` response. Small local
+models advertising `tools` (qwen2.5-coder on Ollama, caught live 2026-09-23)
+answer a tool-capable prompt with
+`{"name": "Bash run a shell command", "arguments": {…}}` as plain text,
+which Claude Code reads as a malformed tool call
+(`{"name": "None", "arguments": null}`). The conversion is conservative: it
+only fires when the request carried tools, the message is exactly one text
+block, and the emitted name resolves to one of those tools (exact match, or
+the name up to the first whitespace, or the longest defined name that
+prefixes it) — an ordinary JSON answer is never rewritten. Works on the
+streaming and the non-streaming path; `stop_reason` is forced to
+`tool_use`.
+
 All four flags above are restored after serialization the same way
 `strip_thinking`/`backfill_thinking`/`sanitize_schema` are: the caller's
 request survives intact for a failover re-route to a provider with different
-settings.
+settings. `inline_tool_calls` mutates nothing on the outbound request; it
+only rewrites the upstream's answer.
 
 ## Local models (Ollama)
 
@@ -227,6 +243,7 @@ ollama:
   strip_metadata: true
   strip_cache_control: true
   synthesize_signatures: true
+  inline_tool_calls: true
 ```
 
 ```yaml
