@@ -70,7 +70,14 @@ Age after which a fetched price is warned about at startup. Default `7`.
 
 ### `subscription_mode`
 `auto` (default) | `on` | `off`. `auto` enables zero-cost ranking for
-subscription models when the `anthropic` provider is `auth: passthrough`.
+subscription models when the `anthropic` provider is `auth: passthrough` **and**
+the current request actually carries an OAuth-shaped bearer — a static
+session has no way to reach the subscription leg, so it does not rank
+`claude-*` as zero-cost and lose every routing tie to a model it can never
+bill. `on` forces zero-cost ranking unconditionally, including for a static
+session (that request will still 529 if it's actually routed there — `on`
+is a deliberate override, not a promise of reachability); `off` never ranks
+subscription models as zero-cost.
 
 ### `classifier_subscription`
 Whether permission-classifier requests may use the subscription. Default `off`
