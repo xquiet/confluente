@@ -86,10 +86,11 @@ ccglmflash() { _ccgw glm-5.3-flash "$@"; } # Z.ai flash (promo until 2026-09-09)
 cckimi()     { _ccgw kimi-k3 "$@"; }       # Kimi flagship
 ccqwenflash() { _ccgw qwen3.7-flash "$@"; } # cheap flat leg (deepseek peak-hours stand-in)
 ccqwenmax()  { _ccgw qwen3.8-max "$@"; }   # Qwen flagship (expensive — extreme jobs)
-# Local Ollama model — keep this id in sync with whatever you registered in
-# config/models.yaml (it's a pin either way, so this still works even when
-# auto_eligible: true lets it compete for `auto` too).
-ccollama()   { _ccgw ollama-qwen3 "$@"; }
+# Local Ollama models — keep these ids in sync with whatever you registered
+# in config/models.yaml (each is a pin either way, so this still works even
+# when auto_eligible: true lets one compete for `auto` too).
+ccollama()   { _ccgw ollama-coder "$@"; }  # qwen2.5-coder:7b — code-specialized
+ccollamaqwen3() { _ccgw ollama-qwen3 "$@"; } # qwen3:8b — general instruct, thinking
 
 # Subscription wrapper: Claude Code
 # authenticates with its own ~/.claude/.credentials.json OAuth token
@@ -144,7 +145,8 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     echo "  ccglm       glm-5.3         ccglmflash  glm-5.3-flash"
     echo "  cckimi      kimi-k3         ccqwenmax   qwen3.8-max"
     echo "  ccqwenflash qwen3.7-flash"
-    echo "  ccollama    local Ollama model (pin-only — register it first, see config/models.yaml)"
+    echo "  ccollama    local Ollama model, code-specialized (qwen2.5-coder:7b)"
+    echo "  ccollamaqwen3  local Ollama model, general instruct (qwen3:8b)"
     echo "  ccclaude    Claude subscription (needs: claude setup-token)  alias: ccsub"
     echo
     echo "  in-session model switch: /model <id>"

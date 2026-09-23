@@ -54,7 +54,8 @@ wrappers.
 | `cckimi` | `kimi-k3` | Kimi flagship |
 | `ccqwenflash` | `qwen3.7-flash` | Cheap flat leg — the peak-hours stand-in for DeepSeek |
 | `ccqwenmax` | `qwen3.8-max` | Qwen flagship; expensive, for extreme jobs |
-| `ccollama` | `ollama-local` | Local Ollama model — pin-only, see [Configuration](../reference/configuration.md#local-models-ollama) |
+| `ccollama` | `ollama-coder` | Local Ollama model, code-specialized — see [Configuration](../reference/configuration.md#local-models-ollama) |
+| `ccollamaqwen3` | `ollama-qwen3` | Local Ollama model, general instruct |
 | `ccclaude` / `ccsub` | `auto` | Claude Pro/Max subscription session |
 
 Adding one is a single line:
@@ -63,12 +64,14 @@ Adding one is a single line:
 ccglm47() { _ccgw glm-4.7 "$@"; }
 ```
 
-`ccollama` is a no-op until you register a local model: uncomment the
-`ollama` provider and a model entry in `config/providers.yaml`/`models.yaml`
-(they ship commented out — see
+`ccollama`/`ccollamaqwen3` are no-ops until you register a local model:
+uncomment the `ollama` provider and a model entry in
+`config/providers.yaml`/`models.yaml` (they ship commented out — see
 [Local models (Ollama)](../reference/configuration.md#local-models-ollama)),
-then restart the gateway. It never appears under `ccgw`'s `auto` routing —
-that's `auto_eligible: false` in the model entry, not a gap in the wrapper.
+then restart the gateway. Whether the model also appears under `ccgw`'s
+`auto` routing depends on the entry's `auto_eligible` flag, not the wrapper —
+`false` (the shipped default) keeps a `$0`-priced model pin-only; `true`
+lets it compete for `auto` too.
 
 Every provider is reached through the gateway this way — a `ccdeepflash`,
 `ccdeeppro` or `ccqwenflash` written before the script existed (talking to the
