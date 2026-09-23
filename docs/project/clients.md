@@ -76,7 +76,7 @@ concrete id (`deepseek-v4-flash`, …) pins.
       "npm": "@ai-sdk/anthropic",
       "name": "Confluente",
       "options": {
-        "baseURL": "http://127.0.0.1:8787",
+        "baseURL": "http://127.0.0.1:8787/v1",
         "apiKey": "{file:~/.secrets/confluente.key}"
       },
       "models": {
@@ -88,7 +88,10 @@ concrete id (`deepseek-v4-flash`, …) pins.
 ```
 
 Select it with `/models` in the TUI. `{file:…}` keeps the token out of the
-config file; a plain string or `{env:VAR}` also works.
+config file; a plain string or `{env:VAR}` also works. The `/v1` suffix on
+`baseURL` is load-bearing: opencode's AI SDK joins only `/messages` onto the
+base URL, and the gateway serves `/v1/messages` (verified live 2026-09-23 —
+without `/v1` every request 404s).
 
 ### crush
 
