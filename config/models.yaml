@@ -437,8 +437,25 @@
   # on a CPU-only box), point `upstream` at that tag, and raise this number to
   # match — re-check with `ollama ps` after, don't assume the request took.
   context: 4096
-  auto_eligible: true
+  auto_eligible: false
   caps: [tool-use:basic, thinking]
+  prices:
+    cost_in: 0.0
+    cost_out: 0.0
+
+- id: ollama-coder
+  provider: ollama
+  upstream: qwen2.5-coder:7b
+  # Code-specialized instruct model, not a reasoning model — no `thinking`
+  # cap (there is no thinking mode to request). Architecture context is
+  # 32768, but this box is CPU-only and qwen3:8b's real running context
+  # measured well below its architecture max (see ollama-qwen3 above) —
+  # start at the same conservative 4096 and correct with `ollama ps` (while
+  # a session is live) once the pull finishes; raise it if the real number
+  # is bigger.
+  context: 4096
+  auto_eligible: true
+  caps: [tool-use:basic]
   prices:
     cost_in: 0.0
     cost_out: 0.0

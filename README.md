@@ -104,7 +104,8 @@ source "$HOME/Workspace/experiments/confluente/tools/ccgw.sh"   # add this line 
 | `cckimi` | `kimi-k3` | Kimi flagship pinned |
 | `ccqwenflash` | `qwen3.7-flash` | cheap flat leg — stand-in during DeepSeek peak hours |
 | `ccqwenmax` | `qwen3.8-max` | Qwen flagship pinned (expensive — extreme jobs only) |
-| `ccollama` | `ollama-local` | Local Ollama model pinned — see below |
+| `ccollama` | `ollama-coder` | Local Ollama model pinned, code-specialized — see below |
+| `ccollamaqwen3` | `ollama-qwen3` | Local Ollama model pinned, general instruct — see below |
 
 What they do: read `bind`/`token` from `config/gateway.yaml` (no secret is
 copied into the shell config), fail fast with a start hint if `/healthz`
@@ -121,11 +122,18 @@ can be deleted.
 
 **Local models (Ollama):** config-gated and off by default — `config/providers.yaml`
 and `config/models.yaml` ship an `ollama` provider block and a model entry
-commented out; uncomment both, `ollama pull` the model, restart the gateway.
-A local model is registered, advertised in `/v1/models`, and reachable by
-pin (`ccollama`, `/model <id>`, or `force`), but never picked by `auto` —
-`auto_eligible: false` in the entry keeps a `$0`-priced model from taking
-over cost-ranked routing the moment it exists. See
+commented out (`auto_eligible: false`, so a `$0`-priced model doesn't take
+over cost-ranked routing the moment it's registered); uncomment, `ollama
+pull` the model, restart the gateway. A local model is then registered,
+advertised in `/v1/models`, and reachable by pin (`ccollama`, `/model <id>`,
+or `force`) — and by `auto` too if you flip `auto_eligible` to `true`. This
+deployment runs two, both `auto_eligible: true`: `ollama-qwen3` (general
+instruct) and `ollama-coder` (`qwen2.5-coder:7b`, code-specialized — pulled
+specifically because a general instruct model wastes its token budget
+"thinking" instead of writing code). `context` in each entry is the
+*measured* running context (`ollama ps` while a session is live), not the
+model's architecture max — this box is CPU-only, and Ollama's runtime
+default falls well short of the max without a GPU. See
 [Configuration](docs/reference/configuration.md#local-models-ollama).
 
 ## Auto mode classifier
