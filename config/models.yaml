@@ -421,3 +421,24 @@
 #   prices:
 #     cost_in: 0.0
 #     cost_out: 0.0
+
+- id: ollama-qwen3
+  provider: ollama
+  upstream: qwen3:8b
+  # Architecture max is 40960 (ollama show qwen3:8b), but `ollama ps` while a
+  # session was live measured the REAL active context at 4096 — this box has
+  # no GPU (nvidia-smi fails, spec.md) so Ollama falls back to its small
+  # default rather than the model's max. Set to the measured number, not the
+  # architecture max: nothing on the Anthropic wire can raise num_ctx per
+  # request, so the router's admission filter (context >= prompt + max_tokens)
+  # must be honest about what will actually fit, or Ollama silently truncates
+  # past it. To get more: `ollama create ollama-qwen3-40k -f Modelfile` with
+  # `FROM qwen3:8b` + `PARAMETER num_ctx 40960` (slower and far more RAM/CPU
+  # on a CPU-only box), point `upstream` at that tag, and raise this number to
+  # match — re-check with `ollama ps` after, don't assume the request took.
+  context: 4096
+  auto_eligible: true
+  caps: [tool-use:basic, thinking]
+  prices:
+    cost_in: 0.0
+    cost_out: 0.0

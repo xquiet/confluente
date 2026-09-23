@@ -239,14 +239,22 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     // query_source is a Claude Code client-internal marker, not an Anthropic
     // field — consumed above, never forwarded upstream.
     req.QuerySource = null;
-    // Subscription zero-cost: on when configured; auto = the anthropic
-    // provider has auth: passthrough; off = never (reserve quota for
-    // claude.ai).
+    // Subscription zero-cost: on/off force the behavior regardless of this
+    // request. The auto default additionally requires THIS request to carry
+    // an OAuth-shaped bearer: subscription billing only works when the
+    // client actually forwards one (ResolveUpstreamKey's passthrough check,
+    // below), so ranking claude-* as zero-cost for a static session that can
+    // never reach it just wins the routing tie and then 529s — permanently
+    // outranking every real-priced candidate, including a genuinely free
+    // local model, at Score 0. `on` is an explicit admin override and keeps
+    // the old unconditional behavior on purpose.
+    var clientBearer = ReadAuth(ctx);
     var subZero = cfg.Gateway.SubscriptionMode switch
     {
         "on" => true,
         "off" => false,
         _ => cfg.Providers.TryGetValue("anthropic", out var ap) && ap.Auth == "passthrough"
+             && Auth.IsOAuthBearer(clientBearer)
     };
     var started = DateTime.UtcNow;
     var failovers = new List<string>();
@@ -295,7 +303,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             return;
         }
 
-        var (apiKey, keySource, oauthPassthrough) = ResolveUpstreamKey(provider, modelDef, configDir, ReadAuth(ctx));
+        var (apiKey, keySource, oauthPassthrough) = ResolveUpstreamKey(provider, modelDef, configDir, clientBearer);
         if (apiKey.Length == 0 && provider.Auth != "none")
         {
             ctx.Response.StatusCode = 529;

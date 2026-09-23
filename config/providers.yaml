@@ -90,21 +90,20 @@ anthropic:
 # validates no API key, so auth: none is required — it sends no
 # Authorization header and resolves no key, unlike every other provider
 # above, which always needs one. api_base is loopback; the client appends
-# /v1/messages. Uncomment to enable, then register a model in models.yaml —
-# nothing Ollama-related is active until both exist.
+# /v1/messages.
 #
 # Flags below default to the safe/unknown-friendly side for a partially
 # Anthropic-compatible server; flip one off once a live request proves the
 # server tolerates that field/header. See docs/reference/configuration.md.
-# ollama:
-#   api_base: http://localhost:11434
-#   wire: anthropic
-#   auth: none
-#   strip_tool_choice: true      # Ollama does not support forcing/disabling tools
-#   strip_metadata: true         # metadata/user_id is not part of its supported set
-#   strip_cache_control: true    # Claude Code cache-marks almost every system prompt;
-#                                 # prompt caching is an Anthropic-account feature
-#   synthesize_signatures: true  # thinking support is partial; don't assume a
-#                                 # signature close-out arrives for every block
-#   # anthropic_headers: false   # try this if a request 400s only with x-app/
-#                                 # anthropic-beta/anthropic-version attached
+ollama:
+  api_base: http://localhost:11434
+  wire: anthropic
+  auth: none
+  strip_tool_choice: true      # Ollama does not support forcing/disabling tools
+  strip_metadata: true         # metadata/user_id is not part of its supported set
+  strip_cache_control: true    # Claude Code cache-marks almost every system prompt;
+                                # prompt caching is an Anthropic-account feature
+  synthesize_signatures: true  # thinking support is partial; don't assume a
+                                # signature close-out arrives for every block
+  # anthropic_headers: false   # try this if a request 400s only with x-app/
+                                # anthropic-beta/anthropic-version attached

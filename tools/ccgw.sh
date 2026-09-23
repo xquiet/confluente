@@ -86,12 +86,10 @@ ccglmflash() { _ccgw glm-5.3-flash "$@"; } # Z.ai flash (promo until 2026-09-09)
 cckimi()     { _ccgw kimi-k3 "$@"; }       # Kimi flagship
 ccqwenflash() { _ccgw qwen3.7-flash "$@"; } # cheap flat leg (deepseek peak-hours stand-in)
 ccqwenmax()  { _ccgw qwen3.8-max "$@"; }   # Qwen flagship (expensive — extreme jobs)
-# Local Ollama model — pin-only by design (config/models.yaml,
-# auto_eligible: false): "ollama-local" is the template id shipped commented
-# out there; rename this wrapper (or the model id) to match what you
-# actually register. No-op until the ollama provider and a model are
-# uncommented in config/providers.yaml and config/models.yaml.
-ccollama()   { _ccgw ollama-local "$@"; }
+# Local Ollama model — keep this id in sync with whatever you registered in
+# config/models.yaml (it's a pin either way, so this still works even when
+# auto_eligible: true lets it compete for `auto` too).
+ccollama()   { _ccgw ollama-qwen3 "$@"; }
 
 # Subscription wrapper: Claude Code
 # authenticates with its own ~/.claude/.credentials.json OAuth token
