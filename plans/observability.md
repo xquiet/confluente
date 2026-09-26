@@ -71,6 +71,7 @@ One incident row per distinct operational event, typed:
 | `provider_quarantined` | `FailureTracker` benched a provider | inside `FailureTracker` (callback) |
 | `model_quarantined` | `QuotaTracker` benched one model on a 429 | the anthropic-429 clause |
 | `no_candidate` | Router returned null — 529 with a diagnostic | the `routed == null` branch |
+| `no_key` | A route was chosen but the key vault could not serve it | the empty-key 529 branch (added during O1 — the two 529s are different operator questions: *routing* found nothing vs *credentials* are missing) |
 | `auth_rejected` | A request failed `RequireAuth` | the three auth branches |
 | `bad_request` | Malformed body (JSON) — client-shape problem, terminal | the `JsonException` branch |
 | `concurrency_rejected` | The `max_concurrent_requests` gate answered 429 | the concurrency middleware |
@@ -299,3 +300,4 @@ holds the running detail; this section keeps the one-line summary.
 | Date | Step | State |
 |---|---|---|
 | 2026-09-26 | Plan drafted; surface + issue-log decisions taken with the user | done |
+| 2026-09-26 | O1 incident log shipped (Incidents.cs, rotation reuse, all 12 kinds wired, config key, 11 tests) | done |

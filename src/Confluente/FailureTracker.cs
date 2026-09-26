@@ -53,11 +53,13 @@ public sealed class FailureTracker
     /// Counts one upstream error against <paramref name="provider"/>. The
     /// <c>limit</c>-th consecutive error benches the provider for the
     /// cooldown — <paramref name="retryAfterSeconds"/> when given, else the
-    /// configured default.
+    /// configured default. Returns true when this call benched the provider,
+    /// so the caller can raise a quarantine incident exactly when the
+    /// quarantine actually tripped.
     /// </summary>
-    public void RecordFailure(string provider, DateTime now, int? retryAfterSeconds = null)
+    public bool RecordFailure(string provider, DateTime now, int? retryAfterSeconds = null)
     {
-        if (_limit <= 0) return;
+        if (_limit <= 0) return false;
         // "count this strike, and bench on the N-th" is one decision: without
         // the lock two simultaneous failures both read N-1 and neither benches.
         lock (_strikeLock)
@@ -69,11 +71,10 @@ public sealed class FailureTracker
                 // A provider bench is always a real cooldown, even if the
                 // upstream sent Retry-After: 0.
                 _quarantine.Bench(provider, now, Math.Max(1, retryAfterSeconds ?? _quarantineSeconds));
+                return true;
             }
-            else
-            {
-                _consecutive[provider] = n;
-            }
+            _consecutive[provider] = n;
+            return false;
         }
     }
 

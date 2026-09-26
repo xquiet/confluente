@@ -42,6 +42,16 @@ public class LedgerEntryTests
         Assert.Equal("subscription", json.GetProperty("billing").GetString());
     }
 
+    [Fact]
+    public void RequestIdSerializesAndDoesNotBumpSchema()
+    {
+        // A nullable addition: old rows (and old readers) keep working at
+        // schema 1, the new field simply appears where it was set.
+        var json = Line(new LedgerEntry { RequestId = "ab12cd34" });
+        Assert.Equal("ab12cd34", json.GetProperty("request_id").GetString());
+        Assert.Equal(1, json.GetProperty("schema").GetInt32());
+    }
+
     // ---- D3: one schema, every field always present ----
 
     [Fact]
@@ -52,7 +62,7 @@ public class LedgerEntryTests
         var json = Line(new LedgerEntry());
         foreach (var name in new[]
         {
-            "auth", "auth_fp", "output_tokens", "cost_actual",
+            "auth", "auth_fp", "output_tokens", "cost_actual", "request_id",
             "unified_5h_utilization", "unified_7d_utilization", "unified_overage_status"
         })
         {

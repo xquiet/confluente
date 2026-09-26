@@ -19,6 +19,11 @@ ledger_dir: ledger
 # requests-YYYY-MM-DD.jsonl at midnight UTC; files older than this are
 # deleted at startup and on each rollover. 0 = never prune.
 ledger_retention_days: 30
+# Operational issues — upstream errors, failovers, quarantines, rejected
+# requests — are appended one-per-line to incidents.jsonl in ledger_dir,
+# rotated and pruned like requests.jsonl. A client disconnect (Esc during a
+# stream) is not one. Set false to keep only the request ledger on disk.
+incidents: true
 dry_run: false
 price_ttl_days: 7
 # Auth modes: static | subscription | both. EVERY mode requires the token
