@@ -97,6 +97,9 @@ var builder = WebApplication.CreateSlimBuilder(args);
 // "Hosting failed to start" stack on top of it is pure noise. Any other
 // startup failure still crashes with the full unhandled-exception dump.
 builder.Logging.AddFilter("Microsoft.Extensions.Hosting.Internal.Host", LogLevel.Critical);
+// Framework request/lifetime chatter (6 info lines per request) buries the
+// gateway's own one-line-per-request summary; keep only warnings and up.
+builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
 builder.WebHost.UseUrls(cfg.Gateway.Bind);
 var app = builder.Build();
 
@@ -455,7 +458,7 @@ static void LogServed(LedgerEntry e, string? requested, ProviderDef provider, Mo
     var asked = string.IsNullOrEmpty(requested) ? "auto" : requested;
     var tokens = $"in={e.InputTokens}{(e.TokensEstimated ? "~" : "")} out={e.OutputTokens?.ToString() ?? "?"}";
     var cost = e.Billing == "subscription" ? "subscription"
-        : e.CostActual is double c ? $"${c:0.0000}" : $"~${e.CostEst:0.0000}";
+        : e.CostActual is double c ? $"${c:0.00####}" : $"~${e.CostEst:0.00####}";
     var tags = new List<string> { e.Reason };
     if (e.Classifier) tags.Add("classifier");
     if (e.Failovers.Count > 0) tags.Add("after " + string.Join(",", e.Failovers));
