@@ -90,6 +90,7 @@ foreach (var stale in prices.StaleModels(DateTime.UtcNow))
         Console.WriteLine($"[confluente] price for '{stale}' is stale/unverified — run: dotnet run -- prices update");
 
 var pinFile = new PinFile(Path.Combine(configDir, ".force"));
+PrintStartupSummary(cfg, pinFile.Value);
 
 var builder = WebApplication.CreateSlimBuilder(args);
 // The bind-conflict path below reports itself in one line; the framework's
@@ -339,6 +340,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
+            Console.WriteLine($"[confluente] {modelDef.Provider}/{modelId}: 429 rate limited — quarantined {ex.RetryAfterSeconds ?? 60}s, failing over");
         }
         catch (UpstreamException ex) when (canFailOver && ex.Status != HttpStatusCode.BadRequest && !ctx.Response.HasStarted)
         {
@@ -348,6 +350,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
+            Console.WriteLine($"[confluente] {modelDef.Provider}/{modelId}: upstream {(int)ex.Status} — failing over");
         }
         catch (UpstreamException ex) when (ctx.Response.HasStarted && ex.Status != HttpStatusCode.BadRequest)
         {
@@ -425,6 +428,41 @@ catch (IOException ex) when (ex.InnerException is AddressInUseException)
 }
 
 // ---- helpers ----
+
+// Startup view of what routing will do: the mode (pin / default / auto) and
+// every enabled model grouped by provider, so the console says up front which
+// backends this instance can reach.
+static void PrintStartupSummary(AppConfig cfg, string? pin)
+{
+    var mode = pin != null ? $"pinned to '{pin}' (.force)"
+        : cfg.Gateway.DefaultModel != "auto" ? $"default model '{cfg.Gateway.DefaultModel}'"
+        : "auto (two-driver ranking)";
+    Console.WriteLine($"[confluente] routing: {mode}{(cfg.Gateway.DryRun ? " — DRY RUN, no upstream calls" : "")}");
+    foreach (var group in cfg.Models.Where(m => !m.Disabled).GroupBy(m => m.Provider))
+    {
+        var wire = cfg.Providers.TryGetValue(group.Key, out var p) ? p.Wire : "?";
+        Console.WriteLine($"[confluente]   {group.Key} ({wire}): {string.Join(", ", group.Select(m => m.Id))}");
+    }
+}
+
+// One line per served request: who asked for what, which provider/model
+// actually answered, why, and what it cost. Mirrors the ledger row, so the
+// console and the ledger never disagree.
+static void LogServed(LedgerEntry e, string? requested, ProviderDef provider, ModelDef modelDef)
+{
+    var target = string.IsNullOrEmpty(modelDef.Upstream) || modelDef.Upstream == e.Model
+        ? e.Model : $"{e.Model} [{modelDef.Upstream}]";
+    var asked = string.IsNullOrEmpty(requested) ? "auto" : requested;
+    var tokens = $"in={e.InputTokens}{(e.TokensEstimated ? "~" : "")} out={e.OutputTokens?.ToString() ?? "?"}";
+    var cost = e.Billing == "subscription" ? "subscription"
+        : e.CostActual is double c ? $"${c:0.0000}" : $"~${e.CostEst:0.0000}";
+    var tags = new List<string> { e.Reason };
+    if (e.Classifier) tags.Add("classifier");
+    if (e.Failovers.Count > 0) tags.Add("after " + string.Join(",", e.Failovers));
+    Console.WriteLine(
+        $"[confluente] {DateTime.Now:HH:mm:ss} {asked} -> {e.Provider}/{target} ({provider.Wire}) " +
+        $"| {string.Join(", ", tags)} | {tokens} {cost} | {e.LatencyMs / 1000.0:0.0}s");
+}
 
 // First port of the (possibly ';'-separated) bind string, for error hints.
 static string BindPort(string bind) =>
@@ -647,7 +685,7 @@ static async Task WriteDryRun(HttpContext ctx, CancellationToken ct, AnthropicRe
         await ctx.Response.WriteAsync(
             Translator.ComposeCompletionJson(new ChatMessageOut(text, null, "stop", routed.EstPromptTokens, dryOutputTokens), modelId, routed.EstPromptTokens), ct);
     }
-    ledger.Append(new LedgerEntry
+    var dryRow = new LedgerEntry
     {
         Ts = DateTime.UtcNow.ToString("o"),
         Model = modelId,
@@ -668,7 +706,9 @@ static async Task WriteDryRun(HttpContext ctx, CancellationToken ct, AnthropicRe
         PriceTier = routed.PriceTier,
         Failovers = failovers,
         LatencyMs = (int)(DateTime.UtcNow - started).TotalMilliseconds
-    });
+    };
+    ledger.Append(dryRow);
+    LogServed(dryRow, req.Model, routed.Provider, modelDef);
     // Count it like the real path does: the ledger line says
     // billing: subscription, and the startup replay believes it, so skipping
     // this would leave the live counter disagreeing with the file it is
@@ -856,7 +896,9 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
                 modelId, inputTokens), ct);
         }
 
-        ledger.Append(Row(classifier: true));
+        var classifierRow = Row(classifier: true);
+        ledger.Append(classifierRow);
+        LogServed(classifierRow, req.Model, provider, modelDef);
         if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
         return;
     }
@@ -954,7 +996,9 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
             await ctx.Response.WriteAsync(Translator.ComposeCompletionJson(completion, modelId, inputTokens), ct);
         }
     }
-    ledger.Append(Row(routed.Classifier));
+    var row = Row(routed.Classifier);
+    ledger.Append(row);
+    LogServed(row, req.Model, provider, modelDef);
     if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
 }
 
