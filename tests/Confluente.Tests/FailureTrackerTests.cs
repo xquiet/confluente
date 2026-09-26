@@ -23,6 +23,18 @@ public class FailureTrackerTests
     }
 
     [Fact]
+    public void RecordFailureReportsWhenItBenches()
+    {
+        // The caller raises a quarantine incident exactly when the quarantine
+        // actually tripped — the return value is that signal.
+        var t = new FailureTracker(2, 60);
+        Assert.False(t.RecordFailure("zai", T0));
+        Assert.True(t.RecordFailure("zai", T0.AddSeconds(1)));
+        Assert.False(t.RecordFailure("zai", T0.AddSeconds(2))); // streak restarts at 1
+        Assert.False(t.RecordFailure("kimi", T0.AddSeconds(1))); // independent provider
+    }
+
+    [Fact]
     public void QuarantineExpiresAfterCooldown()
     {
         var t = new FailureTracker(2, 30);

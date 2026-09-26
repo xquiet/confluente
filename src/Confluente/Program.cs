@@ -3,6 +3,7 @@
 
 using System.Net;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -103,6 +104,25 @@ builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
 builder.WebHost.UseUrls(cfg.Gateway.Bind);
 var app = builder.Build();
 
+// ledger_dir is a setting inside gateway.yaml: relative values resolve
+// against the config dir (not dotnet run's CWD), so `ledger` means
+// config/ledger regardless of how the gateway was launched. Everything that
+// writes or reads those files lives here; the middlewares below capture the
+// incident log, so this block sits before them.
+var ledgerDir = Path.IsPathRooted(cfg.Gateway.LedgerDir)
+    ? cfg.Gateway.LedgerDir
+    : Path.GetFullPath(Path.Combine(configDir, cfg.Gateway.LedgerDir));
+var ledger = new Ledger(ledgerDir, cfg.Gateway.LedgerRetentionDays);
+var incidentLog = new IncidentLog(ledgerDir, cfg.Gateway.LedgerRetentionDays, cfg.Gateway.Incidents);
+if (cfg.Gateway.Incidents)
+    Console.WriteLine($"[confluente] issues logged to {Path.Combine(ledgerDir, "incidents.jsonl")}");
+var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimit);
+var failureTracker = new FailureTracker(cfg.Gateway.ProviderFailureLimit, cfg.Gateway.ProviderQuarantineSeconds);
+// Only subscription-eligible models can burn subscription quota, so the soft
+// filter only ever tests these. Fixed at startup with the rest of the registry.
+var subscriptionModelIds = cfg.Models.Where(m => m.Subscription).Select(m => m.Id).ToList();
+var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
+
 // DNS-rebinding guard: a loopback bind is not an origin boundary. An
 // attacker-controlled domain whose DNS flips to 127.0.0.1 after the page
 // loads becomes same-origin with the gateway, and the browser then issues
@@ -115,6 +135,8 @@ app.Use(async (ctx, next) =>
     if (!HostGuard.IsAllowed(ctx.Request.Host.Host, allowedHosts))
     {
         // 421 Misdirected Request: this server does not answer for that name.
+        Note(incidentLog, "host_rejected", null, null, 421,
+            "unrecognized Host header: " + ctx.Request.Host.Host, false, null, new List<string>(), null);
         ctx.Response.StatusCode = (int)HttpStatusCode.MisdirectedRequest;
         await ctx.Response.WriteAsJsonAsync(
             ErrorEnvelope("invalid_request_error", "unrecognized Host header"), ctx.RequestAborted);
@@ -135,6 +157,8 @@ if (cfg.Gateway.MaxConcurrentRequests > 0)
         {
             if (!await gate.WaitAsync(0, ctx.RequestAborted))
             {
+                Note(incidentLog, "concurrency_rejected", null, null, 429,
+                    "too many concurrent requests", false, null, new List<string>(), null);
                 ctx.Response.StatusCode = (int)HttpStatusCode.TooManyRequests;
                 await ctx.Response.WriteAsJsonAsync(
                     ErrorEnvelope("rate_limit_error", "too many concurrent requests"), ctx.RequestAborted);
@@ -150,20 +174,6 @@ if (cfg.Gateway.MaxConcurrentRequests > 0)
     });
 }
 
-// ledger_dir is a setting inside gateway.yaml: relative values resolve
-// against the config dir (not dotnet run's CWD), so `ledger` means
-// config/ledger regardless of how the gateway was launched.
-var ledgerDir = Path.IsPathRooted(cfg.Gateway.LedgerDir)
-    ? cfg.Gateway.LedgerDir
-    : Path.GetFullPath(Path.Combine(configDir, cfg.Gateway.LedgerDir));
-var ledger = new Ledger(ledgerDir, cfg.Gateway.LedgerRetentionDays);
-var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimit);
-var failureTracker = new FailureTracker(cfg.Gateway.ProviderFailureLimit, cfg.Gateway.ProviderQuarantineSeconds);
-// Only subscription-eligible models can burn subscription quota, so the soft
-// filter only ever tests these. Fixed at startup with the rest of the registry.
-var subscriptionModelIds = cfg.Models.Where(m => m.Subscription).Select(m => m.Id).ToList();
-var http = new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
-
 // Liveness probe: open (the wrappers hit it with no auth to detect a running
 // gateway) but no version string — no reason to fingerprint the build to an
 // unauthenticated caller.
@@ -173,8 +183,11 @@ app.MapGet("/v1/models", (HttpContext ctx) =>
 {
     var authReason = RequireAuth(ctx, cfg);
     if (authReason != null)
+    {
+        Note(incidentLog, "auth_rejected", null, null, 401, authReason, false, null, new List<string>(), null);
         return Results.Json(ErrorEnvelope("authentication_error", authReason),
             statusCode: (int)HttpStatusCode.Unauthorized);
+    }
 
     // context_window from the registry lets discovery-aware clients (Claude
     // Code with CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1) plan
@@ -198,6 +211,7 @@ app.MapPost("/v1/messages/count_tokens", async (HttpContext ctx) =>
     var authReason = RequireAuth(ctx, cfg);
     if (authReason != null)
     {
+        Note(incidentLog, "auth_rejected", null, null, 401, authReason, false, null, new List<string>(), null);
         ctx.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
         await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("authentication_error", authReason), ctx.RequestAborted);
         return;
@@ -215,6 +229,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     var authReason = RequireAuth(ctx, cfg);
     if (authReason != null)
     {
+        Note(incidentLog, "auth_rejected", null, null, 401, authReason, false, null, new List<string>(), null);
         ctx.Response.StatusCode = (int)HttpStatusCode.Unauthorized;
         await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("authentication_error", authReason), ct);
         return;
@@ -230,6 +245,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     {
         // name the offending field (path only — no content) so new
         // Claude Code request shapes fail loudly instead of as a bare 400
+        Note(incidentLog, "bad_request", null, null, 400, ex.Message, false, null, new List<string>(), null);
         ctx.Response.StatusCode = (int)HttpStatusCode.BadRequest;
         await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("invalid_request_error",
             "malformed request: " + Truncate(ex.Message, 200)), ct);
@@ -243,6 +259,9 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     // query_source is a Claude Code client-internal marker, not an Anthropic
     // field — consumed above, never forwarded upstream.
     req.QuerySource = null;
+    // Correlation id joining this request's console line, ledger row and
+    // incident rows: 8 hex chars from 4 random bytes, no content encoded.
+    var requestId = Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
     // Subscription zero-cost: on/off force the behavior regardless of this
     // request. The auto default additionally requires THIS request to carry
     // an OAuth-shaped bearer: subscription billing only works when the
@@ -292,6 +311,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             forcedFallsBack: attempt > 0);
         if (routed == null)
         {
+            Note(incidentLog, "no_candidate", null, null, 529, diag, isClassifier, attempt, failovers, requestId);
             ctx.Response.StatusCode = 529;
             await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("overloaded_error", diag), ct);
             return;
@@ -303,13 +323,15 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         // Dry-run: routing decision + ledger entry, no backend call, no key needed.
         if (cfg.Gateway.DryRun)
         {
-            await WriteDryRun(ctx, ct, req, routed, modelId, modelDef, failovers, started, ledger, quotaTracker);
+            await WriteDryRun(ctx, ct, req, routed, modelId, modelDef, failovers, started, ledger, quotaTracker, requestId);
             return;
         }
 
         var (apiKey, keySource, oauthPassthrough) = ResolveUpstreamKey(provider, modelDef, configDir, clientBearer);
         if (apiKey.Length == 0 && provider.Auth != "none")
         {
+            Note(incidentLog, "no_key", modelDef.Provider, modelId, 529,
+                $"no key for provider '{modelDef.Provider}' ({keySource})", isClassifier, attempt, failovers, requestId);
             ctx.Response.StatusCode = 529;
             await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("overloaded_error",
                 $"routed to '{modelId}' but no key for provider '{modelDef.Provider}' ({keySource})"), ct);
@@ -319,7 +341,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         try
         {
             await RunAttempt(ctx, ct, req, routed, provider, modelDef, modelId, apiKey, keySource,
-                oauthPassthrough, http, nativeHeaders, ledger, quotaTracker, failovers, started, isClassifier);
+                oauthPassthrough, http, nativeHeaders, ledger, quotaTracker, failovers, started, requestId, isClassifier);
             failureTracker.RecordSuccess(modelDef.Provider);
             return;
         }
@@ -333,6 +355,10 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
             Console.WriteLine($"[confluente] {modelDef.Provider}: out of credits/quota — benched {cfg.Gateway.CreditExhaustionSeconds}s, failing over");
+            Note(incidentLog, "credit_exhausted", modelDef.Provider, modelId, (int)ex.Status,
+                ex.Body, isClassifier, attempt, failovers, requestId, cooldownSeconds: cfg.Gateway.CreditExhaustionSeconds);
+            Note(incidentLog, "failover", modelDef.Provider, modelId, (int)ex.Status,
+                "credit exhausted, provider benched", isClassifier, attempt, failovers, requestId);
         }
         catch (UpstreamException ex) when (canFailOver && ex.Status == HttpStatusCode.TooManyRequests && provider.Wire == "anthropic")
         {
@@ -340,34 +366,58 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             // Haiku keeps working), honoring Retry-After. The provider also
             // takes a strike — a 429 here is still provider-level strain.
             quotaTracker.Quarantine(modelId, DateTime.UtcNow, ex.RetryAfterSeconds ?? 60);
-            failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
+            var benched = failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
             Console.WriteLine($"[confluente] {modelDef.Provider}/{modelId}: 429 rate limited — quarantined {ex.RetryAfterSeconds ?? 60}s, failing over");
+            Note(incidentLog, "model_quarantined", modelDef.Provider, modelId, 429,
+                ex.Body, isClassifier, attempt, failovers, requestId, cooldownSeconds: ex.RetryAfterSeconds ?? 60);
+            Note(incidentLog, "failover", modelDef.Provider, modelId, 429,
+                "rate limited", isClassifier, attempt, failovers, requestId, retryAfterSeconds: ex.RetryAfterSeconds);
+            if (benched)
+                Note(incidentLog, "provider_quarantined", modelDef.Provider, modelId, 429,
+                    $"{cfg.Gateway.ProviderFailureLimit} consecutive upstream errors", isClassifier, attempt, failovers, requestId,
+                    cooldownSeconds: ex.RetryAfterSeconds ?? cfg.Gateway.ProviderQuarantineSeconds);
         }
         catch (UpstreamException ex) when (canFailOver && ex.Status != HttpStatusCode.BadRequest && !ctx.Response.HasStarted)
         {
             // Provider-level failure: strike it and re-route around it.
             // A 400 stays terminal — that is a request-shape problem, and
             // replaying it against every provider would only re-bill it.
-            failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
+            var benched = failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
             Console.WriteLine($"[confluente] {modelDef.Provider}/{modelId}: upstream {(int)ex.Status} — failing over");
+            Note(incidentLog, "upstream_error", modelDef.Provider, modelId, (int)ex.Status,
+                ex.Body, isClassifier, attempt, failovers, requestId, retryAfterSeconds: ex.RetryAfterSeconds);
+            Note(incidentLog, "failover", modelDef.Provider, modelId, (int)ex.Status,
+                null, isClassifier, attempt, failovers, requestId);
+            if (benched)
+                Note(incidentLog, "provider_quarantined", modelDef.Provider, modelId, (int)ex.Status,
+                    $"{cfg.Gateway.ProviderFailureLimit} consecutive upstream errors", isClassifier, attempt, failovers, requestId,
+                    cooldownSeconds: ex.RetryAfterSeconds ?? cfg.Gateway.ProviderQuarantineSeconds);
         }
         catch (UpstreamException ex) when (ctx.Response.HasStarted && ex.Status != HttpStatusCode.BadRequest)
         {
             // The response is already streaming — too late to re-route
             // without corrupting the event sequence. Still strike the
             // provider, then end the stream with an error event.
-            failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
+            var benched = failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
             failovers.Add(modelId);
+            Note(incidentLog, "upstream_error", modelDef.Provider, modelId, (int)ex.Status,
+                ex.Body, isClassifier, attempt, failovers, requestId, retryAfterSeconds: ex.RetryAfterSeconds);
+            if (benched)
+                Note(incidentLog, "provider_quarantined", modelDef.Provider, modelId, (int)ex.Status,
+                    $"{cfg.Gateway.ProviderFailureLimit} consecutive upstream errors", isClassifier, attempt, failovers, requestId,
+                    cooldownSeconds: ex.RetryAfterSeconds ?? cfg.Gateway.ProviderQuarantineSeconds);
             var (sStatus, sType) = MapUpstream(ex.Status);
             await WriteError(ctx, ct, sStatus, sType, UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body));
             return;
         }
         catch (UpstreamException ex)
         {
+            Note(incidentLog, "upstream_error", modelDef.Provider, modelId, (int)ex.Status,
+                ex.Body, isClassifier, attempt, failovers, requestId, retryAfterSeconds: ex.RetryAfterSeconds);
             var (status, errorType) = MapUpstream(ex.Status);
             await WriteError(ctx, ct, status, errorType, UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body));
             return;
@@ -377,16 +427,26 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             // Connection-level failure — upstream never answered: DNS,
             // connect refused, reset while sending. Same treatment as a
             // provider error: strike it and re-route around it once.
-            failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow);
+            var benched = failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
             Console.WriteLine($"[confluente] {modelDef.Provider}: connection failed ({ex.InnerException?.Message ?? ex.Message}) — failing over");
+            Note(incidentLog, "transport_error", modelDef.Provider, modelId, null,
+                ex.InnerException?.Message ?? ex.Message, isClassifier, attempt, failovers, requestId);
+            Note(incidentLog, "failover", modelDef.Provider, modelId, null,
+                "connection failed", isClassifier, attempt, failovers, requestId);
+            if (benched)
+                Note(incidentLog, "provider_quarantined", modelDef.Provider, modelId, null,
+                    $"{cfg.Gateway.ProviderFailureLimit} consecutive upstream errors", isClassifier, attempt, failovers, requestId,
+                    cooldownSeconds: cfg.Gateway.ProviderQuarantineSeconds);
         }
         catch (HttpRequestException ex)
         {
             // Already streaming, or the failover attempt also failed to
             // connect: surface a 529 (or an SSE error event) — the client
             // retries 529s.
+            Note(incidentLog, "transport_error", modelDef.Provider, modelId, null,
+                ex.InnerException?.Message ?? ex.Message, isClassifier, attempt, failovers, requestId);
             await WriteError(ctx, ct, 529, "overloaded_error",
                 $"upstream {modelDef.Provider} unreachable: {Truncate(ex.InnerException?.Message ?? ex.Message, 200)}");
             return;
@@ -395,16 +455,26 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         {
             // Transport broke mid-send (connection reset by peer while
             // uploading the body) — no answer from upstream either.
-            failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow);
+            var benched = failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
             Console.WriteLine($"[confluente] {modelDef.Provider} transport error ({ex.Message}) — failing over");
+            Note(incidentLog, "transport_error", modelDef.Provider, modelId, null,
+                ex.Message, isClassifier, attempt, failovers, requestId);
+            Note(incidentLog, "failover", modelDef.Provider, modelId, null,
+                "transport error", isClassifier, attempt, failovers, requestId);
+            if (benched)
+                Note(incidentLog, "provider_quarantined", modelDef.Provider, modelId, null,
+                    $"{cfg.Gateway.ProviderFailureLimit} consecutive upstream errors", isClassifier, attempt, failovers, requestId,
+                    cooldownSeconds: cfg.Gateway.ProviderQuarantineSeconds);
         }
-        catch (IOException)
+        catch (IOException ex)
         {
             // Transport failure after the response started, or on the
             // failover attempt: the stream is gone either way — nothing to
             // write to.
+            Note(incidentLog, "transport_error", modelDef.Provider, modelId, null,
+                ex.Message, isClassifier, attempt, failovers, requestId);
             return;
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -463,9 +533,32 @@ static void LogServed(LedgerEntry e, string? requested, ProviderDef provider, Mo
     if (e.Classifier) tags.Add("classifier");
     if (e.Failovers.Count > 0) tags.Add("after " + string.Join(",", e.Failovers));
     Console.WriteLine(
-        $"[confluente] {DateTime.Now:HH:mm:ss} {asked} -> {e.Provider}/{target} ({provider.Wire}) " +
+        $"[confluente] {DateTime.Now:HH:mm:ss} [{e.RequestId}] {asked} -> {e.Provider}/{target} ({provider.Wire}) " +
         $"| {string.Join(", ", tags)} | {tokens} {cost} | {e.LatencyMs / 1000.0:0.0}s");
 }
+
+// One incident row, with the fields every call site has. The detail is the
+// single choke point for what reaches incidents.jsonl: scrubbed of
+// token-shaped substrings and length-capped here, so no call site can leak
+// request content or key material past its guard.
+static void Note(IncidentLog log, string kind, string? provider, string? model, int? status,
+    string? detail, bool classifier, int? attempt, List<string> failovers, string? requestId,
+    int? cooldownSeconds = null, int? retryAfterSeconds = null) =>
+    log.Append(new IncidentEntry
+    {
+        Ts = DateTime.UtcNow.ToString("o"),
+        Kind = kind,
+        Provider = provider,
+        Model = model,
+        Status = status,
+        RetryAfterSeconds = retryAfterSeconds,
+        CooldownSeconds = cooldownSeconds,
+        Detail = string.IsNullOrEmpty(detail) ? null : Truncate(SecretScrub.Scrub(detail), 200),
+        Classifier = classifier,
+        Attempt = attempt,
+        Failovers = failovers,
+        RequestId = requestId
+    });
 
 // First port of the (possibly ';'-separated) bind string, for error hints.
 static string BindPort(string bind) =>
@@ -661,7 +754,8 @@ static async Task WriteError(HttpContext ctx, CancellationToken ct, int statusCo
 // would cost without spending anything. A classifier dry-run still emits one
 // parseable verdict tag, matching the stop_sequences selector.
 static async Task WriteDryRun(HttpContext ctx, CancellationToken ct, AnthropicRequest req, RouteResult routed,
-    string modelId, ModelDef modelDef, List<string> failovers, DateTime started, Ledger ledger, QuotaTracker quotaTracker)
+    string modelId, ModelDef modelDef, List<string> failovers, DateTime started, Ledger ledger,
+    QuotaTracker quotaTracker, string requestId)
 {
     var text = routed.Classifier
         ? (req.StopSequences?.Contains("</severity>") == true
@@ -708,6 +802,7 @@ static async Task WriteDryRun(HttpContext ctx, CancellationToken ct, AnthropicRe
         CostActual = null,
         PriceTier = routed.PriceTier,
         Failovers = failovers,
+        RequestId = requestId,
         LatencyMs = (int)(DateTime.UtcNow - started).TotalMilliseconds
     };
     ledger.Append(dryRow);
@@ -749,7 +844,7 @@ static (string Key, string Source, bool OauthPassthrough) ResolveUpstreamKey(
 static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicRequest req, RouteResult routed,
     ProviderDef provider, ModelDef modelDef, string modelId, string apiKey, string keySource,
     bool oauthPassthrough, HttpClient http, NativeRequestHeaders nativeHeaders, Ledger ledger,
-    QuotaTracker quotaTracker, List<string> failovers, DateTime started, bool isClassifier)
+    QuotaTracker quotaTracker, List<string> failovers, DateTime started, string requestId, bool isClassifier)
 {
     var auth = provider.Auth == "none" ? "none"
         : oauthPassthrough ? "passthrough"
@@ -798,6 +893,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         Unified5hUtilization = upQuota?.Unified5h,
         Unified7dUtilization = upQuota?.Unified7d,
         UnifiedOverageStatus = upQuota?.OverageStatus,
+        RequestId = requestId,
         LatencyMs = (int)(DateTime.UtcNow - started).TotalMilliseconds
     };
     if (isClassifier)

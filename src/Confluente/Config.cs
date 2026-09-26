@@ -66,6 +66,14 @@ public sealed class GatewaySettings
     public int LedgerRetentionDays { get; set; } = 30;
 
     /// <summary>
+    /// Write one row per operational issue (upstream errors, failovers,
+    /// quarantines, rejected requests) to <c>incidents.jsonl</c> in
+    /// <see cref="LedgerDir"/>, rotated and pruned like the request ledger.
+    /// Set false to keep only the request ledger on disk.
+    /// </summary>
+    public bool Incidents { get; set; } = true;
+
+    /// <summary>
     /// When true, the gateway answers with the routing decision and writes a
     /// ledger entry without calling any backend. No provider key is needed.
     /// </summary>
