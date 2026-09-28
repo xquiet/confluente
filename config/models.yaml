@@ -425,17 +425,14 @@
 - id: ollama-qwen3
   provider: ollama
   upstream: qwen3:8b
-  # Architecture max is 40960 (ollama show qwen3:8b), but `ollama ps` while a
-  # session was live measured the REAL active context at 4096 — this box has
-  # no GPU (nvidia-smi fails, spec.md) so Ollama falls back to its small
-  # default rather than the model's max. Set to the measured number, not the
-  # architecture max: nothing on the Anthropic wire can raise num_ctx per
-  # request, so the router's admission filter (context >= prompt + max_tokens)
-  # must be honest about what will actually fit, or Ollama silently truncates
-  # past it. To get more: `ollama create ollama-qwen3-40k -f Modelfile` with
-  # `FROM qwen3:8b` + `PARAMETER num_ctx 40960` (slower and far more RAM/CPU
-  # on a CPU-only box), point `upstream` at that tag, and raise this number to
-  # match — re-check with `ollama ps` after, don't assume the request took.
+  # Architecture max is 40960 (ollama show qwen3:8b); this is the context
+  # Ollama actually runs it at (`ollama ps`). Nothing on the Anthropic wire
+  # can raise num_ctx per request, so the router's admission filter
+  # (context >= prompt + max_tokens) must be honest about what fits, or
+  # Ollama silently truncates past it. On the 6 GB RTX 3060 even 4096 spills
+  # ~16% to CPU (5.7 GB loaded); more context means a Modelfile tag with a
+  # bigger num_ctx and more spill. Tool calls come back as proper tool_use
+  # blocks, with thinking on or disabled (live-probed 2026-09-28).
   context: 4096
   auto_eligible: false
   caps: [tool-use:basic, thinking]
@@ -445,17 +442,19 @@
 
 - id: ollama-coder
   provider: ollama
-  upstream: qwen2.5-coder:7b
-  # Code-specialized instruct model, not a reasoning model — no `thinking`
-  # cap (there is no thinking mode to request). Architecture context is
-  # 32768, but this box is CPU-only and qwen3:8b's real running context
-  # measured well below its architecture max (see ollama-qwen3 above) —
-  # start at the same conservative 4096 and correct with `ollama ps` (while
-  # a session is live) once the pull finishes; raise it if the real number
-  # is bigger.
-  context: 4096
+  # Local tag built from qwen2.5-coder:7b with `PARAMETER num_ctx 8192`:
+  # the largest context that stays 100% on the 6 GB RTX 3060 with
+  # OLLAMA_FLASH_ATTENTION=1 + OLLAMA_KV_CACHE_TYPE=q8_0 on the server
+  # (12k spills 9%, 32k 21% and halves generation speed). Measured: ~1600
+  # tok/s prompt, ~43 tok/s generation.
+  upstream: qwen2.5-coder:7b-8k
+  context: 8192
   auto_eligible: true
-  caps: [tool-use:basic]
+  # No caps on purpose. It has no thinking mode, and it answers tool calls
+  # as plain text (`{"name": "Bash", "arguments": ...}`) instead of tool_use
+  # blocks (live-probed 2026-09-28) — any tool-use cap would route it
+  # requests it breaks. Tool-less requests only.
+  caps: []
   prices:
     cost_in: 0.0
     cost_out: 0.0
