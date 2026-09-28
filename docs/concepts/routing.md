@@ -74,7 +74,11 @@ it is genuinely cheap, not merely when it is available".
     A weight at or below `0.01` is clamped to `0.01`, so a zero or negative
     value cannot explode the score into a division blow-up.
 
-Ties break toward the larger context window.
+Ties break first toward a model that is not subscription-billed, then toward
+the larger context window. The first rule matters when a `$0` local model ties
+the zero-cost `claude-*` entries in a subscription session: both cost nothing
+at the margin, but only the subscription draws down a shared quota, so the
+local model takes the request.
 
 A model with no price data ranks at infinity. If *every* candidate is in that
 state, the gateway returns 529 rather than picking arbitrarily.

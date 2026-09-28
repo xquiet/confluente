@@ -272,6 +272,11 @@ public static class Router
                     Real: cost, Score: cost == double.MaxValue ? double.MaxValue : cost / q);
             })
             .OrderBy(x => x.Score)
+            // At equal score a subscription-billed model loses to one that
+            // bills nothing: both cost 0 at the margin, but only the
+            // subscription draws down a shared quota. In practice this is a
+            // $0 local model tying the zero-cost claude-* entries.
+            .ThenBy(x => x.Billed)
             .ThenByDescending(x => x.Model.Context)
             .First();
         if (best.Score == double.MaxValue)

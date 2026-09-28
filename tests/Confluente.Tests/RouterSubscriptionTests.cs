@@ -139,6 +139,35 @@ public class RouterSubscriptionTests
     }
 
     [Fact]
+    public void ZeroCostTie_FreeLocalBeatsSubscription_SoQuotaIsKept()
+    {
+        // A $0 local model and a zero-cost subscription model tie at score 0.
+        // The subscription is quota-bound, the local model is not: the tie
+        // goes to the local model even though opus has the bigger context.
+        var cfg = Config();
+        cfg.Models.Add(new ModelDef
+        {
+            Id = "ollama-coder", Provider = "ollama", Context = 8192,
+            Prices = new PriceDef { CostIn = 0.0, CostOut = 0.0 }
+        });
+        cfg.Providers["ollama"] = new ProviderDef { ApiBase = "http://localhost:11434", Wire = "anthropic", Auth = "none" };
+
+        var r = Router.Route(Req(), cfg, Prices(cfg), null, 1000, out _, subscriptionZeroCost: true);
+        Assert.NotNull(r);
+        Assert.Equal("ollama-coder", r!.Model.Id);
+        Assert.Equal("usage", r.Billing);
+
+        // When the local model does not qualify (no thinking cap here), the
+        // subscription model still wins over every priced candidate.
+        var thinking = Req();
+        thinking.Thinking = JsonSerializer.SerializeToElement(new { type = "adaptive" });
+        var s = Router.Route(thinking, cfg, Prices(cfg), null, 1000, out _, subscriptionZeroCost: true);
+        Assert.NotNull(s);
+        Assert.Equal("claude-opus-5", s!.Model.Id);
+        Assert.Equal("subscription", s.Billing);
+    }
+
+    [Fact]
     public void ForcedPayPerToken_StillBillsUsage()
     {
         var cfg = Config();
