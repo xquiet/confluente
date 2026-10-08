@@ -157,6 +157,8 @@ export ANTHROPIC_API_BASE=http://127.0.0.1:8787
 aider --model anthropic/auto --no-show-model-warnings
 ```
 
+Step-by-step setup for the two tested agents:
+[`docs/getting-started/other-agents.md`](docs/getting-started/other-agents.md).
 Full snippets, plus crush, qwen-code, Cline and Continue, and the OpenAI-only
 clients (codex, gemini-cli) that would need a new front:
 [`docs/project/clients.md`](docs/project/clients.md).
