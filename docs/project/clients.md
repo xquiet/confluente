@@ -38,7 +38,7 @@ split on which wire they speak.
 | Continue | Apache-2.0 | TypeScript | yes | `apiBase` | **yes** |
 | Kilo Code | Apache-2.0 | TypeScript | yes (`@ai-sdk/anthropic`) | `options.baseURL` in `kilo.json` | **yes** |
 | Zed | GPL-3.0 / AGPL-3.0⁴ | Rust | yes (`anthropic_compatible`) | `api_url` | **yes** |
-| aider | Apache-2.0 | Python | yes, via litellm `anthropic/` prefix *(unverified live)* | `ANTHROPIC_API_BASE` *(litellm, undocumented by aider)* | **yes**, OpenAI path also possible with a `chat/completions` front |
+| aider | Apache-2.0 | Python | yes, via litellm `anthropic/` prefix | `ANTHROPIC_API_BASE` *(litellm; not in aider's docs)* | **yes**, OpenAI path also possible with a `chat/completions` front |
 | codex | Apache-2.0 | Rust | no (`wire_api = "responses"` only²) | `base_url` | no — needs `responses` front |
 | gemini-cli | Apache-2.0 | TypeScript | no | OpenAI-compat *(unverified env names)* | no — needs `chat/completions` front |
 | OpenHands / Agent Canvas | MIT | TypeScript + Python SDK | no | `base_url` (config / SDK `LLM()`) | no³ |
@@ -220,10 +220,12 @@ export ANTHROPIC_API_BASE="http://127.0.0.1:8787"
 aider --model anthropic/auto
 ```
 
-aider's own docs do not mention the base variable; this rests on litellm
-behavior and is *unverified live*. If it fails, fall back to the
-`chat/completions` front in Tier B. Expect an "unknown context window"
-warning for `auto`; silence it with a `.aider.model.metadata.json` entry.
+aider's own docs do not mention the base variable; it comes from litellm.
+**Verified live 2026-10-08** (aider 0.86.2): `anthropic/auto` routed through
+the gateway, edit applied, ledger showed `auto -> ollama-coder | cheapest`.
+aider-chat does not install on Python 3.13 (old `numpy` pin); use
+`uv tool install --python 3.12 aider-chat`. `--no-show-model-warnings`
+silences the unknown-model notice for `auto`.
 
 ## Tier B — needs one gateway modification
 
@@ -269,7 +271,7 @@ Translator — a third wire. Only worth it if codex becomes a daily driver.
 
 ## Recommendation
 
-Enable Tier A now — it is documentation and short config snippets, no code. Live-verified so far: opencode only; the rest are doc-derived.
+Enable Tier A now — it is documentation and short config snippets, no code. Live-verified so far: opencode and aider; the rest are doc-derived.
 If exactly one OpenAI-compat client matters, the `chat/completions` front is
 the next increment and the only one with a broad payoff; hold off on
 `/v1/responses` until codex specifically is requested.
