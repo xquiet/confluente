@@ -36,7 +36,9 @@ split on which wire they speak.
 | qwen-code | Apache-2.0 | TypeScript | yes | `ANTHROPIC_BASE_URL` | **yes** |
 | Cline | Apache-2.0 | TypeScript | yes | `baseURL` (UI toggle) | **yes** |
 | Continue | Apache-2.0 | TypeScript | yes | `apiBase` | **yes** |
-| aider | Apache-2.0 | Python | no | `OPENAI_API_BASE` | no — needs `chat/completions` front |
+| Kilo Code | Apache-2.0 | TypeScript | yes (`@ai-sdk/anthropic`) | `options.baseURL` in `kilo.json` | **yes** |
+| Zed | GPL-3.0 / AGPL-3.0⁴ | Rust | yes (`anthropic_compatible`) | `api_url` | **yes** |
+| aider | Apache-2.0 | Python | yes, via litellm `anthropic/` prefix *(unverified live)* | `ANTHROPIC_API_BASE` *(litellm, undocumented by aider)* | **yes**, OpenAI path also possible with a `chat/completions` front |
 | codex | Apache-2.0 | Rust | no (`wire_api = "responses"` only²) | `base_url` | no — needs `responses` front |
 | gemini-cli | Apache-2.0 | TypeScript | no | OpenAI-compat *(unverified env names)* | no — needs `chat/completions` front |
 | OpenHands / Agent Canvas | MIT | TypeScript + Python SDK | no | `base_url` (config / SDK `LLM()`) | no³ |
@@ -53,13 +55,15 @@ endpoint. Codex has no Anthropic and no chat-completions wire.
 CLIs (Claude Code, Codex, Gemini) — pointing it at the packaged
 `confluente-claude` wrapper uses the gateway with no gateway modification.
 
+⁴ Zed editor is GPL-3.0; its server components are AGPL-3.0.
+
 Excluded: **Roo-Code** (archived on GitHub, 2026-05). **claude-code-router**
 is not a client; it sits in front of Claude Code and is covered in
 [`comparison.md`](comparison.md).
 
 ## Tier A — works today (configuration only)
 
-All six need the same three things: Anthropic wire, a custom base URL, and the
+All of these need the same three things: Anthropic wire, a custom base URL, and the
 gateway token as the API key. `auto` is a valid model id everywhere; clients
 that let you type a model name freely (`auto`) get two-driver routing, any
 concrete id (`deepseek-v4-flash`, …) pins.
@@ -143,6 +147,84 @@ models:
 
 The trailing slash on `apiBase` matters — Continue joins `messages` onto it.
 
+### Kilo Code
+
+Kilo CLI/extension reads `kilo.json`, an opencode-style config. Put the
+provider in the **global** config (`~/.config/kilo/`): `{env:…}` references
+are ignored in project-level files.
+
+```json
+{
+  "$schema": "https://app.kilo.ai/config.json",
+  "model": "confluente/auto",
+  "provider": {
+    "confluente": {
+      "options": {
+        "apiKey": "{env:CONFLUENTE_TOKEN}",
+        "baseURL": "http://127.0.0.1:8787/v1"
+      },
+      "models": {
+        "auto": {
+          "name": "Confluente auto",
+          "tool_call": true,
+          "provider": { "npm": "@ai-sdk/anthropic" },
+          "limit": { "context": 200000, "output": 8192 }
+        }
+      }
+    }
+  }
+}
+```
+
+As with opencode the `/v1` suffix is needed. Set real `limit` values: at `0`
+Kilo disables compaction. Doc-derived, not run live.
+
+### Zed
+
+`settings.json`:
+
+```json
+{
+  "language_models": {
+    "anthropic_compatible": {
+      "Confluente": {
+        "api_url": "http://127.0.0.1:8787",
+        "available_models": [
+          {
+            "name": "auto",
+            "display_name": "Confluente auto",
+            "max_tokens": 200000,
+            "max_output_tokens": 8192,
+            "capabilities": { "tools": true, "images": false, "prompt_caching": false }
+          }
+        ]
+      }
+    }
+  }
+}
+```
+
+Token goes in the provider settings UI or `CONFLUENTE_API_KEY` (Zed derives
+`<PROVIDER_NAME>_API_KEY`), never in `settings.json`. Zed sends `X-Api-Key`,
+which the gateway accepts. Leave `prompt_caching` off. Doc-derived, not run
+live.
+
+### aider
+
+aider runs on litellm, whose `anthropic/` provider honors
+`ANTHROPIC_API_BASE`:
+
+```sh
+export ANTHROPIC_API_KEY="$(cat ~/.secrets/confluente.key)"
+export ANTHROPIC_API_BASE="http://127.0.0.1:8787"
+aider --model anthropic/auto
+```
+
+aider's own docs do not mention the base variable; this rests on litellm
+behavior and is *unverified live*. If it fails, fall back to the
+`chat/completions` front in Tier B. Expect an "unknown context window"
+warning for `auto`; silence it with a `.aider.model.metadata.json` entry.
+
 ## Tier B — needs one gateway modification
 
 One new front unlocks the OpenAI-compat clients. The outbound side of the
@@ -155,11 +237,11 @@ wires live in `Wire/`); what is missing is the *inbound* surface.
 Inbound OpenAI Chat request → reverse-translate to `AnthropicRequest` → same
 router, classifier guard stays inert (non-Claude clients never send
 `query_source`), → map the routed response back to OpenAI-style chunks for
-streaming and OpenAI JSON for non-streaming. Unlocks **aider, gemini-cli,
+streaming and OpenAI JSON for non-streaming. Unlocks **gemini-cli,
 OpenHands standard config**, and every OpenAI-compat tool.
 
 ```sh
-# aider, once the front exists
+# aider via OpenAI wire, once the front exists
 export OPENAI_API_BASE="http://127.0.0.1:8787/v1"
 export OPENAI_API_KEY="$(cat ~/.secrets/confluente.key)"
 aider --model openai/auto
@@ -187,7 +269,7 @@ Translator — a third wire. Only worth it if codex becomes a daily driver.
 
 ## Recommendation
 
-Enable Tier A now — it is documentation and six short config snippets, no code.
+Enable Tier A now — it is documentation and short config snippets, no code. Live-verified so far: opencode only; the rest are doc-derived.
 If exactly one OpenAI-compat client matters, the `chat/completions` front is
 the next increment and the only one with a broad payoff; hold off on
 `/v1/responses` until codex specifically is requested.
