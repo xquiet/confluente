@@ -58,6 +58,7 @@ nav:
       - Installation: getting-started/installation.md
       - Quick start: getting-started/quickstart.md
       - Claude Code wrappers: getting-started/wrappers.md
+      - Other coding agents: getting-started/other-agents.md
   - Concepts:
       - Architecture: concepts/architecture.md
       - Routing: concepts/routing.md
