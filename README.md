@@ -136,6 +136,31 @@ model's architecture max — this box is CPU-only, and Ollama's runtime
 default falls well short of the max without a GPU. See
 [Configuration](docs/reference/configuration.md#local-models-ollama).
 
+## Other coding agents
+
+Confluente serves the Anthropic Messages API, so any agent that accepts a
+custom Anthropic base URL can use it with the gateway token as API key and
+`auto` as the model. No gateway change needed.
+
+| Agent | Status | Setting |
+|---|---|---|
+| opencode | verified live | `options.baseURL` = `http://127.0.0.1:8787/v1` |
+| aider | verified live | `ANTHROPIC_API_BASE=http://127.0.0.1:8787`, `--model anthropic/auto` |
+| goose | per docs | `ANTHROPIC_HOST=http://127.0.0.1:8787` |
+| Kilo Code | per docs | `options.baseURL` in `kilo.json` (global config) |
+| Zed | per docs | `language_models.anthropic_compatible.<name>.api_url` |
+
+```sh
+# aider example (aider-chat needs Python 3.12: uv tool install --python 3.12 aider-chat)
+export ANTHROPIC_API_KEY="$(cat ~/.secrets/confluente.key)"
+export ANTHROPIC_API_BASE=http://127.0.0.1:8787
+aider --model anthropic/auto --no-show-model-warnings
+```
+
+Full snippets, plus crush, qwen-code, Cline and Continue, and the OpenAI-only
+clients (codex, gemini-cli) that would need a new front:
+[`docs/project/clients.md`](docs/project/clients.md).
+
 ## Auto mode classifier
 
 Claude Code's "auto" permission mode judges Bash safety with a classifier
