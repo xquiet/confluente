@@ -117,6 +117,7 @@ var incidentLog = new IncidentLog(ledgerDir, cfg.Gateway.LedgerRetentionDays, cf
 if (cfg.Gateway.Incidents)
     Console.WriteLine($"[confluente] issues logged to {Path.Combine(ledgerDir, "incidents.jsonl")}");
 var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimit);
+var sessions = new SessionTracker();
 var failureTracker = new FailureTracker(cfg.Gateway.ProviderFailureLimit, cfg.Gateway.ProviderQuarantineSeconds);
 // Only subscription-eligible models can burn subscription quota, so the soft
 // filter only ever tests these. Fixed at startup with the rest of the registry.
@@ -262,6 +263,10 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
     // Correlation id joining this request's console line, ledger row and
     // incident rows: 8 hex chars from 4 random bytes, no content encoded.
     var requestId = Convert.ToHexString(RandomNumberGenerator.GetBytes(4)).ToLowerInvariant();
+    // Conversation digest for the ledger: a truncated hash of the stable
+    // prefix plus the caller's credential, never content. Classifier calls
+    // are side channels with their own tiny context, so they get none.
+    var sessionKey = isClassifier ? null : SessionTracker.Key(req, ReadAuth(ctx));
     // Subscription zero-cost: on/off force the behavior regardless of this
     // request. The auto default additionally requires THIS request to carry
     // an OAuth-shaped bearer: subscription billing only works when the
@@ -341,7 +346,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         try
         {
             await RunAttempt(ctx, ct, req, routed, provider, modelDef, modelId, apiKey, keySource,
-                oauthPassthrough, http, nativeHeaders, ledger, quotaTracker, failovers, started, requestId, isClassifier);
+                oauthPassthrough, http, nativeHeaders, ledger, quotaTracker, failovers, started, requestId, isClassifier, sessions, sessionKey);
             failureTracker.RecordSuccess(modelDef.Provider);
             return;
         }
@@ -844,7 +849,8 @@ static (string Key, string Source, bool OauthPassthrough) ResolveUpstreamKey(
 static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicRequest req, RouteResult routed,
     ProviderDef provider, ModelDef modelDef, string modelId, string apiKey, string keySource,
     bool oauthPassthrough, HttpClient http, NativeRequestHeaders nativeHeaders, Ledger ledger,
-    QuotaTracker quotaTracker, List<string> failovers, DateTime started, string requestId, bool isClassifier)
+    QuotaTracker quotaTracker, List<string> failovers, DateTime started, string requestId, bool isClassifier,
+    SessionTracker sessions, string? sessionKey)
 {
     var auth = provider.Auth == "none" ? "none"
         : oauthPassthrough ? "passthrough"
@@ -865,6 +871,11 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
     // say whether input_tokens is measured or the chars/4 heuristic.
     var inputMeasured = false;
     var finishReason = "";
+    // Prefix-cache counters, null until the upstream reports them. Note the
+    // providers disagree on whether input_tokens includes the cached part:
+    // Anthropic's excludes it, the OpenAI-compatible wires' prompt_tokens
+    // includes it. The ledger records each as reported.
+    int? cacheRead = null, cacheWrite = null;
 
     // Both exit paths (classifier and relay) write the same row, so it is
     // built in one place: cost_actual prices the tokens that actually moved,
@@ -894,6 +905,10 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         Unified7dUtilization = upQuota?.Unified7d,
         UnifiedOverageStatus = upQuota?.OverageStatus,
         RequestId = requestId,
+        CacheReadTokens = cacheRead,
+        CacheWriteTokens = cacheWrite,
+        Session = sessionKey,
+        SwitchedFrom = sessions.Record(sessionKey, modelId),
         LatencyMs = (int)(DateTime.UtcNow - started).TotalMilliseconds
     };
     if (isClassifier)
@@ -933,6 +948,8 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
                 upstreamOutputTokens = upOut;
                 finishReason = upStop ?? "";
                 upQuota = quota;
+            (cacheRead, cacheWrite) = (native.Cache.Read, native.Cache.Write);
+                (cacheRead, cacheWrite) = (native.Cache.Read, native.Cache.Write);
             }
             else
             {
@@ -941,6 +958,8 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
                 upstreamOutputTokens = upOut;
                 finishReason = stop ?? "";
                 upQuota = quota;
+            (cacheRead, cacheWrite) = (native.Cache.Read, native.Cache.Write);
+                (cacheRead, cacheWrite) = (native.Cache.Read, native.Cache.Write);
                 acc.Append(Translator.ExtractCompletionText(json));
             }
         }
@@ -953,6 +972,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
                 await client.StreamChatAsync(chat, chunk =>
                 {
                     if (chunk.PromptTokens is int p2) { inputTokens = p2; inputMeasured = true; }
+                if (chunk.CachedTokens is int ch) cacheRead = ch;
                     if (chunk.CompletionTokens is int c2) upstreamOutputTokens = c2;
                     if (chunk.FinishReason is string fr) finishReason = fr;
                     if (chunk.TextDelta is { Length: > 0 } t) acc.Append(t);
@@ -963,6 +983,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
             {
                 var completion = await client.CompleteAsync(chat, ct);
                 if (completion.PromptTokens is int p2) { inputTokens = p2; inputMeasured = true; }
+                if (completion.CachedTokens is int ch) cacheRead = ch;
                 upstreamOutputTokens = completion.CompletionTokens;
                 finishReason = completion.FinishReason ?? "";
                 if (completion.Content is { Length: > 0 } c) acc.Append(c);
@@ -1023,6 +1044,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
             upstreamOutputTokens = upOut;
             finishReason = upStop ?? "";
             upQuota = quota;
+            (cacheRead, cacheWrite) = (native.Cache.Read, native.Cache.Write);
             await sse.DisposeAsync();
         }
         else
@@ -1032,6 +1054,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
             upstreamOutputTokens = upOut;
             finishReason = stop ?? "";
             upQuota = quota;
+            (cacheRead, cacheWrite) = (native.Cache.Read, native.Cache.Write);
             ctx.Response.ContentType = "application/json";
             await ctx.Response.WriteAsync(json, ct);
         }
@@ -1066,6 +1089,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
                 // on the wire, but not too late for the ledger, which is
                 // written once after the stream ends.
                 if (chunk.PromptTokens is int p2) { inputTokens = p2; inputMeasured = true; }
+                if (chunk.CachedTokens is int ch) cacheRead = ch;
                 if (chunk.CompletionTokens is int c2) upstreamOutputTokens = c2;
                 if (chunk.FinishReason is string fr) finishReason = fr;
                 await relay.ChunkAsync(chunk, ct);
@@ -1089,6 +1113,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
             // prompt count (when the provider reports one) replaces the
             // estimate in both the response usage block and the ledger.
             if (completion.PromptTokens is int p2) { inputTokens = p2; inputMeasured = true; }
+                if (completion.CachedTokens is int ch) cacheRead = ch;
             upstreamOutputTokens = completion.CompletionTokens;
             finishReason = completion.FinishReason ?? "";
             ctx.Response.ContentType = "application/json";

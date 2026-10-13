@@ -145,6 +145,34 @@ public sealed class LedgerEntry
     /// addition, so <see cref="SchemaVersion"/> stays put.
     /// </summary>
     public string? RequestId { get; init; }
+
+    /// <summary>
+    /// Prompt tokens the upstream served from its prefix cache (Anthropic
+    /// <c>cache_read_input_tokens</c>, OpenAI <c>cached_tokens</c>, DeepSeek
+    /// <c>prompt_cache_hit_tokens</c>). Null when the provider reports none —
+    /// distinct from a reported zero. Nullable addition: schema stays 1.
+    /// </summary>
+    public int? CacheReadTokens { get; init; }
+
+    /// <summary>
+    /// Prompt tokens this request wrote to the upstream cache (Anthropic
+    /// <c>cache_creation_input_tokens</c>). Null when not reported.
+    /// </summary>
+    public int? CacheWriteTokens { get; init; }
+
+    /// <summary>
+    /// Conversation digest (8 hex chars, from <see cref="SessionTracker.Key"/>):
+    /// groups the rows of one session without recording any content. Null for
+    /// classifier rows and dry runs.
+    /// </summary>
+    public string? Session { get; init; }
+
+    /// <summary>
+    /// The model that served this session's previous request, when it differs
+    /// from <see cref="Model"/> and was recent enough for its cache to matter;
+    /// null when the session stayed put or is new. Marks a handoff.
+    /// </summary>
+    public string? SwitchedFrom { get; init; }
 }
 
 /// <summary>

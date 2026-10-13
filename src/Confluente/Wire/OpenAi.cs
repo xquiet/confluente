@@ -152,10 +152,12 @@ public sealed record ToolCallDelta(int Index, string? Id, string? Name, string? 
 /// <param name="CompletionTokens">Completion tokens; null until the usage chunk.</param>
 /// <param name="ReasoningDelta">Appended thinking text, if any (DeepSeek's
 /// <c>reasoning_content</c> delta; some providers spell it <c>reasoning</c>).</param>
+/// <param name="CachedTokens">Prompt tokens the provider served from its prefix
+/// cache, when the usage object reports them; null otherwise.</param>
 public sealed record StreamChunk(
     string? TextDelta, List<ToolCallDelta> ToolDeltas,
     string? FinishReason, int? PromptTokens, int? CompletionTokens,
-    string? ReasoningDelta = null);
+    string? ReasoningDelta = null, int? CachedTokens = null);
 
 /// <summary>A parsed non-streaming completion.</summary>
 /// <param name="Content">Assistant text, if any.</param>
@@ -165,10 +167,12 @@ public sealed record StreamChunk(
 /// <param name="CompletionTokens">Reported completion tokens.</param>
 /// <param name="ReasoningContent">The assistant's thinking text, when the
 /// model reports one.</param>
+/// <param name="CachedTokens">Prompt tokens served from the provider's prefix
+/// cache, when reported.</param>
 public sealed record ChatMessageOut(
     string? Content, List<ToolCall>? ToolCalls,
     string? FinishReason, int? PromptTokens, int? CompletionTokens,
-    string? ReasoningContent = null);
+    string? ReasoningContent = null, int? CachedTokens = null);
 
 /// <summary>
 /// Parsers for OpenAI-compat response bodies. Defensive throughout: every
@@ -225,7 +229,7 @@ public static class OpenAiWire
             // providers stream usage with null fields until the final chunk
             var p = u.TryGetProperty("prompt_tokens", out var x) && x.ValueKind == JsonValueKind.Number ? x.GetInt32() : (int?)null;
             var ct2 = u.TryGetProperty("completion_tokens", out var y) && y.ValueKind == JsonValueKind.Number ? y.GetInt32() : (int?)null;
-            chunk = chunk with { PromptTokens = p, CompletionTokens = ct2 };
+            chunk = chunk with { PromptTokens = p, CompletionTokens = ct2, CachedTokens = ReadCachedTokens(u) };
         }
         return chunk;
     }
@@ -267,6 +271,24 @@ public static class OpenAiWire
             && u.TryGetProperty("prompt_tokens", out var p) && p.ValueKind == JsonValueKind.Number ? p.GetInt32() : null;
         int? ct2 = root.TryGetProperty("usage", out var u2) && u2.ValueKind == JsonValueKind.Object
             && u2.TryGetProperty("completion_tokens", out var q) && q.ValueKind == JsonValueKind.Number ? q.GetInt32() : null;
-        return new ChatMessageOut(content, calls.Count > 0 ? calls : null, fr, pt, ct2, reasoning);
+        int? cached = root.TryGetProperty("usage", out var u3) && u3.ValueKind == JsonValueKind.Object
+            ? ReadCachedTokens(u3) : null;
+        return new ChatMessageOut(content, calls.Count > 0 ? calls : null, fr, pt, ct2, reasoning, cached);
+    }
+
+    /// <summary>
+    /// Reads the prefix-cache hit count from a usage object. Providers spell
+    /// it two ways: <c>prompt_tokens_details.cached_tokens</c> (OpenAI and the
+    /// compatible endpoints) and DeepSeek's flat <c>prompt_cache_hit_tokens</c>.
+    /// Null when neither is a number.
+    /// </summary>
+    public static int? ReadCachedTokens(JsonElement usage)
+    {
+        if (usage.TryGetProperty("prompt_tokens_details", out var d) && d.ValueKind == JsonValueKind.Object
+            && d.TryGetProperty("cached_tokens", out var c) && c.ValueKind == JsonValueKind.Number)
+            return c.GetInt32();
+        if (usage.TryGetProperty("prompt_cache_hit_tokens", out var h) && h.ValueKind == JsonValueKind.Number)
+            return h.GetInt32();
+        return null;
     }
 }
