@@ -29,7 +29,7 @@ Every served request appends one JSON object, one line, to
 | `output_tokens` | int? | Upstream's count; `null` when never reported |
 | `tokens_estimated` | bool | True when `input_tokens` is the estimate, not a measured count |
 | `cost_est` | number | Estimated USD, priced on the `max_tokens` ceiling |
-| `cost_actual` | number? | Real USD at the measured token counts; `null` when no usage arrived; `0.0` for subscription-billed |
+| `cost_actual` | number? | Real USD at the measured token counts, cached prompt tokens priced at the cache-hit rate (see below); `null` when no usage arrived; `0.0` for subscription-billed |
 | `price_tier` | string | `flat`, `peak`, or `off-peak` |
 | `failovers` | array | Model ids abandoned after a 429 before this one served |
 | `unified_5h_utilization` | string? | Anthropic subscription header |
@@ -43,6 +43,13 @@ Every served request appends one JSON object, one line, to
 | `switched_from` | string? | Model that served this session's previous request, when it differs and was within 30 minutes; marks a model handoff. `null` when the session stayed put or is new |
 
 ### Reading the cache fields
+
+`cost_actual` prices `cache_read_tokens` at the model's published
+`cache_hit_in` (its off-peak twin in the off-peak tier); the rest of the
+prompt, including `cache_write_tokens`, bills at the plain input rate. When a
+model publishes no cache-hit price the cached tokens bill at the full input
+rate, so no discount is ever invented. Routing is unaffected: `cost_est` and
+the ranking still price every candidate at the miss rate.
 
 Providers disagree on whether `input_tokens` includes the cached part.
 Anthropic's `input_tokens` **excludes** cache reads (a fully cached turn shows

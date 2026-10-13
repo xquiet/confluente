@@ -25,4 +25,24 @@ public static class Pricing
     /// <param name="outputTokens">Output tokens — the <c>max_tokens</c> ceiling for an estimate, harvested for a true cost.</param>
     public static double Cost(double rateCostIn, double rateCostOut, int inputTokens, int outputTokens) =>
         rateCostIn * inputTokens / 1_000_000 + rateCostOut * outputTokens / 1_000_000;
+
+    /// <summary>
+    /// True cost when part of the prompt was served from the provider's prefix
+    /// cache: those tokens bill at the cache-hit rate, the rest at the miss
+    /// rate.
+    /// </summary>
+    /// <param name="rateCostIn">Cache-miss input rate, $/MTok.</param>
+    /// <param name="rateCostOut">Output rate, $/MTok.</param>
+    /// <param name="rateCacheHitIn">
+    /// Cache-hit input rate, $/MTok; null when none is published, in which case
+    /// cached tokens bill at the miss rate (no discount is invented).
+    /// </param>
+    /// <param name="uncachedInputTokens">Prompt tokens billed at the miss rate.</param>
+    /// <param name="cachedInputTokens">Prompt tokens served from the cache.</param>
+    /// <param name="outputTokens">Output tokens.</param>
+    public static double Cost(double rateCostIn, double rateCostOut, double? rateCacheHitIn,
+        int uncachedInputTokens, int cachedInputTokens, int outputTokens) =>
+        rateCostIn * uncachedInputTokens / 1_000_000
+        + (rateCacheHitIn ?? rateCostIn) * cachedInputTokens / 1_000_000
+        + rateCostOut * outputTokens / 1_000_000;
 }

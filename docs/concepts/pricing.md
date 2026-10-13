@@ -108,7 +108,9 @@ warning is worth acting on.
 ## Cache-hit rates
 
 The store records `cache_hit_in` (and `off_peak_cache_hit_in`) where providers
-publish them, but the cost driver does **not** use them. The gateway cannot
+publish them. The after-the-fact `cost_actual` in the ledger uses them to price
+the prompt tokens the provider reports as served from its cache; the cost
+*driver* does **not**. The gateway cannot
 know in advance which prompt prefix a provider will treat as cached, so it
 prices every request at the cache-miss rate — pessimistic, and stable.
 

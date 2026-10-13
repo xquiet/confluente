@@ -881,6 +881,21 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
     // built in one place: cost_actual prices the tokens that actually moved,
     // at the tier the routing decision used, and stays null when the upstream
     // reported no usage at all — rather than claiming a free request.
+    //
+    // Cached tokens bill at the cache-hit rate. The two wires report the
+    // prompt differently: the anthropic wire's input_tokens EXCLUDES the cache
+    // (full prompt = input + read + write; confirmed live on GLM, Qwen and
+    // Kimi), the OpenAI-compatible wires' prompt_tokens INCLUDES it. Cache
+    // writes bill at the plain input rate.
+    double ActualCost(int got)
+    {
+        var read = cacheRead ?? 0;
+        var uncached = provider.Wire == "anthropic"
+            ? inputTokens + (cacheWrite ?? 0)
+            : Math.Max(0, inputTokens - read);
+        return Pricing.Cost(routed.RateCostIn, routed.RateCostOut, routed.RateCacheHitIn, uncached, read, got);
+    }
+
     LedgerEntry Row(bool classifier) => new()
     {
         Ts = DateTime.UtcNow.ToString("o"),
@@ -897,7 +912,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         CostEst = routed.Cost,
         CostActual = routed.Billing == "subscription" ? 0.0
             : upstreamOutputTokens is int got
-                ? Pricing.Cost(routed.RateCostIn, routed.RateCostOut, inputTokens, got)
+                ? ActualCost(got)
                 : null,
         PriceTier = routed.PriceTier,
         Failovers = failovers,
