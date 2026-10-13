@@ -83,6 +83,43 @@ local model takes the request.
 A model with no price data ranks at infinity. If *every* candidate is in that
 state, the gateway returns 529 rather than picking arbitrarily.
 
+## Session affinity
+
+Claude Code re-sends the whole conversation on every call, and a provider's
+prefix cache makes the *same* model cheap and fast on it (a warm GLM call
+bills about a fifth of a cold one). Plain cheapest-wins ignores that: a
+rival that is marginally cheaper *cold* wins, and the whole prompt is
+re-prefilled there — measured at 90k–200k tokens and 13–33 s per handoff.
+
+With `affinity: on`, the gateway remembers which models served a conversation
+(identified by a hash of the credential, system prompt and first message —
+never content) and how large a prompt each processed. Within
+`affinity_ttl_seconds`, such a model is ranked with that many prompt tokens at
+its **cache-hit** rate:
+
+```
+cost = rate_in × (prompt − warm) + rate_hit × warm + rate_out × max_tokens
+```
+
+Other candidates stay at the miss rate. So the router leaves a warm model only
+when the saving beats the re-prefill penalty.
+
+Guard rails:
+
+- It runs **after** the filters. A warm model that is quarantined, benched,
+  over context or missing a capability is never kept on warmth.
+- A forced route (request model, `.force`, `default_model`) bypasses it.
+- A model that publishes no cache-hit price gets no discount.
+- Prompts below `switch_min_prefix_tokens` skip it.
+- At equal score a warm model beats a cold one.
+- After a failover the same lookup runs, so the re-route prefers a backup that
+  served the conversation moments ago over a cold one.
+
+When warmth changed the winner the ledger `reason` is `affinity`;
+`warm_tokens` records what the router presumed warm, to be checked against the
+measured `cache_read_tokens`. Structure-only still holds: the conversation key
+is a hash and nothing in it is read.
+
 ## Forcing
 
 Forcing bypasses both drivers. By design — a forced model is a decision the

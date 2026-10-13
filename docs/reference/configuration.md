@@ -101,6 +101,21 @@ Maximum simultaneous `/v1/messages` requests. Requests beyond this are
 answered `429` rather than queued, so a runaway client cannot drive unbounded
 upstream spend. `0` disables the cap. Default `8`.
 
+### `affinity`
+Session affinity — see [Routing](../concepts/routing.md#session-affinity).
+Default `off`. When on, a model that served the current conversation recently
+is ranked with the warm part of the prompt at its cache-hit rate, so the router
+does not abandon it for a marginally cheaper rival and pay a cold re-prefill.
+
+### `affinity_ttl_seconds`
+How long after serving a conversation a model is presumed to still hold its
+prefix in cache. Default `300`. Provider cache lifetimes are short or
+undocumented; measure with the ledger's `cache_read_tokens` before raising it.
+
+### `switch_min_prefix_tokens`
+Smallest estimated prompt for which affinity applies. Default `20000`. Below it
+a cold start costs little in money or time, so plain cheapest-wins is kept.
+
 ## providers.yaml
 
 A map of provider name to definition. The name is what `models.yaml` references

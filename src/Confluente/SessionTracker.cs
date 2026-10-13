@@ -26,13 +26,18 @@ namespace Confluente;
 /// </remarks>
 public sealed class SessionTracker
 {
+    private const int ModelsPerSession = 4;
+
     private readonly int _capacity;
     private readonly TimeSpan _ttl;
     private readonly Func<DateTime> _utcNow;
-    private readonly ConcurrentDictionary<string, (string Model, DateTime Ts)> _last = new();
+    private readonly object _lock = new();
+    // Per session: the models that recently served it, newest first, each
+    // with when and how large a prompt (tokens) it last processed.
+    private readonly Dictionary<string, List<(string Model, DateTime Ts, int PromptTokens)>> _sessions = new();
 
     /// <param name="capacity">Max sessions remembered; the oldest are evicted past it.</param>
-    /// <param name="ttl">How long a session's last model is remembered.</param>
+    /// <param name="ttl">How long a session's last model is remembered for <c>switched_from</c>.</param>
     /// <param name="utcNow">Clock override for tests.</param>
     public SessionTracker(int capacity = 256, TimeSpan? ttl = null, Func<DateTime>? utcNow = null)
     {
@@ -57,24 +62,60 @@ public sealed class SessionTracker
 
     /// <summary>
     /// Records that <paramref name="model"/> served <paramref name="session"/>
-    /// and returns the model that served it before, when that was a
-    /// different one still inside the TTL; null otherwise.
+    /// a prompt of <paramref name="promptTokens"/> tokens, and returns the
+    /// model that served the session before when that was a different one
+    /// still inside the TTL; null otherwise.
     /// </summary>
-    public string? Record(string? session, string model)
+    /// <param name="session">Session digest; null is ignored.</param>
+    /// <param name="model">Registry id that just served the request.</param>
+    /// <param name="promptTokens">
+    /// The whole prompt that model processed (cached part included) — the
+    /// prefix its provider cache now holds.
+    /// </param>
+    public string? Record(string? session, string model, int promptTokens = 0)
     {
         if (session == null) return null;
         var now = _utcNow();
-        string? previous = null;
-        if (_last.TryGetValue(session, out var prev) && now - prev.Ts <= _ttl && prev.Model != model)
-            previous = prev.Model;
-        _last[session] = (model, now);
-        if (_last.Count > _capacity) Evict(now);
-        return previous;
+        lock (_lock)
+        {
+            string? previous = null;
+            if (!_sessions.TryGetValue(session, out var list))
+                _sessions[session] = list = new();
+            else if (list.Count > 0 && now - list[0].Ts <= _ttl && list[0].Model != model)
+                previous = list[0].Model;
+            list.RemoveAll(e => e.Model == model);
+            list.Insert(0, (model, now, promptTokens));
+            if (list.Count > ModelsPerSession) list.RemoveRange(ModelsPerSession, list.Count - ModelsPerSession);
+            if (_sessions.Count > _capacity) Evict();
+            return previous;
+        }
     }
 
-    private void Evict(DateTime now)
+    /// <summary>
+    /// The models whose provider cache for this session is probably still
+    /// warm: those that served it within <paramref name="warmFor"/>, with the
+    /// prompt size each processed. Empty for an unknown session.
+    /// </summary>
+    public Dictionary<string, int> Warm(string? session, TimeSpan warmFor)
     {
-        foreach (var kv in _last.OrderBy(k => k.Value.Ts).Take(_last.Count - _capacity + _capacity / 8))
-            _last.TryRemove(kv.Key, out _);
+        var result = new Dictionary<string, int>();
+        if (session == null) return result;
+        var now = _utcNow();
+        lock (_lock)
+        {
+            if (!_sessions.TryGetValue(session, out var list)) return result;
+            foreach (var e in list)
+                if (now - e.Ts <= warmFor && e.PromptTokens > 0) result[e.Model] = e.PromptTokens;
+        }
+        return result;
+    }
+
+    // Caller holds the lock. Drops the least recently served sessions, with a
+    // little headroom so eviction is not paid on every insert.
+    private void Evict()
+    {
+        var drop = _sessions.Count - _capacity + Math.Max(1, _capacity / 8);
+        foreach (var k in _sessions.OrderBy(kv => kv.Value[0].Ts).Take(drop).Select(kv => kv.Key).ToList())
+            _sessions.Remove(k);
     }
 }

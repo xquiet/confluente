@@ -310,10 +310,16 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         // trailing 5h (the soft depletion filter).
         var excludedModels = quotaTracker.QuarantinedIds(now);
         excludedModels.UnionWith(quotaTracker.ExhaustedIds(subscriptionModelIds, now));
+        // Session affinity: models whose cache for this conversation is
+        // probably still warm. Looked up per attempt, so a failover re-route
+        // can land on a model that served the session moments ago.
+        var warm = cfg.Gateway.Affinity
+            ? sessions.Warm(sessionKey, TimeSpan.FromSeconds(cfg.Gateway.AffinityTtlSeconds))
+            : null;
         var routed = Router.Route(req, cfg, prices, effectivePin, est, out var diag, classifier: isClassifier,
             exclude: excludedModels, excludeProviders: excludedProviders,
             subscriptionZeroCost: subZero, classifierSkipSubscription: !cfg.Gateway.ClassifierSubscription,
-            forcedFallsBack: attempt > 0);
+            forcedFallsBack: attempt > 0, warm: warm, warmMinTokens: cfg.Gateway.SwitchMinPrefixTokens);
         if (routed == null)
         {
             Note(incidentLog, "no_candidate", null, null, 529, diag, isClassifier, attempt, failovers, requestId);
@@ -896,6 +902,12 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         return Pricing.Cost(routed.RateCostIn, routed.RateCostOut, routed.RateCacheHitIn, uncached, read, got);
     }
 
+    // The whole prompt this model just processed, cached part included — what
+    // its provider cache holds for the session now. Same wire split as above.
+    int PromptTokens() => provider.Wire == "anthropic"
+        ? inputTokens + (cacheRead ?? 0) + (cacheWrite ?? 0)
+        : inputTokens;
+
     LedgerEntry Row(bool classifier) => new()
     {
         Ts = DateTime.UtcNow.ToString("o"),
@@ -923,7 +935,8 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         CacheReadTokens = cacheRead,
         CacheWriteTokens = cacheWrite,
         Session = sessionKey,
-        SwitchedFrom = sessions.Record(sessionKey, modelId),
+        WarmTokens = routed.WarmTokens,
+        SwitchedFrom = sessions.Record(sessionKey, modelId, PromptTokens()),
         LatencyMs = (int)(DateTime.UtcNow - started).TotalMilliseconds
     };
     if (isClassifier)
