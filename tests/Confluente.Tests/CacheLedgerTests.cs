@@ -136,4 +136,34 @@ public class CacheLedgerTests
         Assert.Null(t.Record("s0", "b"));                // evicted, so no switch reported
         Assert.Equal("a", t.Record("s9", "b"));          // recent one survives
     }
+
+    [Fact]
+    public void CachedTokensBillAtHitRate()
+    {
+        // GLM-5.3-flash shape: 37 uncached + 2752 cached, $0.15 miss / $0.03 hit / $0.50 out.
+        var cost = Pricing.Cost(0.15, 0.50, 0.03, 37, 2752, 3);
+        Assert.Equal(0.15 * 37 / 1e6 + 0.03 * 2752 / 1e6 + 0.50 * 3 / 1e6, cost, 12);
+        Assert.True(cost < Pricing.Cost(0.15, 0.50, 2789, 3));
+    }
+
+    [Fact]
+    public void NoPublishedHitRateMeansNoInventedDiscount()
+    {
+        Assert.Equal(Pricing.Cost(0.15, 0.50, 2789, 3), Pricing.Cost(0.15, 0.50, null, 37, 2752, 3), 12);
+    }
+
+    [Fact]
+    public void HitRateFollowsTheTier()
+    {
+        var e = new PriceEntry
+        {
+            CostIn = 0.30, CostOut = 1.2, CacheHitIn = 0.006, OffPeakIn = 0.15, OffPeakOut = 0.6, OffPeakCacheHitIn = 0.003,
+            PeakWindowsUtc = new() { new PeakWindowDef { Start = 1, End = 4, Days = "weekdays" } }
+        };
+        var peak = new DateTime(2026, 10, 14, 2, 0, 0, DateTimeKind.Utc);      // Wednesday 02:00
+        var off = new DateTime(2026, 10, 14, 14, 0, 0, DateTimeKind.Utc);
+        Assert.Equal(0.006, e.CacheHitRateAt(peak));
+        Assert.Equal(0.003, e.CacheHitRateAt(off));
+        Assert.Null(new PriceEntry { CostIn = 1, CostOut = 1 }.CacheHitRateAt(off));
+    }
 }

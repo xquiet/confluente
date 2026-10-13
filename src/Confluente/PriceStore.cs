@@ -55,6 +55,15 @@ public sealed class PriceEntry
     public string? PromoUntil { get; set; }
 
     /// <summary>
+    /// The cache-hit input rate in force at <paramref name="utc"/> — the
+    /// off-peak hit rate when the same clock reading prices off-peak and one
+    /// is published, else the peak/flat hit rate. Null when the provider
+    /// publishes no cache price.
+    /// </summary>
+    public double? CacheHitRateAt(DateTime utc) =>
+        RateAt(utc).Tier == "off-peak" ? OffPeakCacheHitIn ?? CacheHitIn : CacheHitIn;
+
+    /// <summary>
     /// The rate in force at <paramref name="utc"/>: peak when the time falls
     /// inside any configured window, otherwise off-peak; <c>flat</c> when no
     /// windows are configured.

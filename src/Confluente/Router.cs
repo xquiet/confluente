@@ -55,6 +55,13 @@ public sealed class RouteResult
     public double RateCostOut { get; init; }
 
     /// <summary>
+    /// Cache-hit input rate ($/MTok) at <see cref="PriceTier"/>, or null when
+    /// the provider publishes none. Used only by the after-the-fact cost;
+    /// ranking still prices every candidate at the miss rate.
+    /// </summary>
+    public double? RateCacheHitIn { get; init; }
+
+    /// <summary>
     /// True when this is a Claude Code permission-classifier request
     /// (<c>query_source: auto_mode</c>), which takes the buffered-verdict path.
     /// </summary>
@@ -294,6 +301,7 @@ public static class Router
             PriceTier = best.Tier,
             RateCostIn = best.RateIn == double.MaxValue ? 0 : best.RateIn,
             RateCostOut = best.RateOut == double.MaxValue ? 0 : best.RateOut,
+            RateCacheHitIn = prices.Entries.TryGetValue(best.Model.Id, out var bestEntry) ? bestEntry.CacheHitRateAt(now) : null,
             Classifier = classifier,
             Billing = best.Billed ? "subscription" : "usage"
         };
@@ -318,6 +326,7 @@ public static class Router
             PriceTier = rate.Tier,
             RateCostIn = rate.CostIn,
             RateCostOut = rate.CostOut,
+            RateCacheHitIn = e?.CacheHitRateAt(now),
             Classifier = classifier,
             Billing = subBilled ? "subscription" : "usage"
         };
