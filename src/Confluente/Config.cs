@@ -158,6 +158,29 @@ public sealed class GatewaySettings
     /// <c>0</c> disables the cap.
     /// </summary>
     public int MaxConcurrentRequests { get; set; } = 8;
+
+    /// <summary>
+    /// Session affinity: when on, a model whose provider cache for this
+    /// conversation is probably still warm is ranked at its cache-hit rate for
+    /// the warm part of the prompt, so the router stops abandoning it for a
+    /// marginally cheaper rival and paying a cold re-prefill. Off by default.
+    /// See <c>plans/context-handoff.md</c>.
+    /// </summary>
+    public bool Affinity { get; set; }
+
+    /// <summary>
+    /// How long after serving a conversation a model is presumed to hold its
+    /// prefix in cache. Provider cache lifetimes are undocumented or short
+    /// (Anthropic: five minutes), so the default is five.
+    /// </summary>
+    public int AffinityTtlSeconds { get; set; } = 300;
+
+    /// <summary>
+    /// Smallest prompt (estimated tokens) for which affinity applies. Below
+    /// it a cold re-prefill costs little in money or time, so the plain
+    /// cheapest-wins ranking is kept.
+    /// </summary>
+    public int SwitchMinPrefixTokens { get; set; } = 20_000;
 }
 
 /// <summary>

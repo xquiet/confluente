@@ -173,6 +173,13 @@ public sealed class LedgerEntry
     /// null when the session stayed put or is new. Marks a handoff.
     /// </summary>
     public string? SwitchedFrom { get; init; }
+
+    /// <summary>
+    /// Prompt tokens the router presumed warm in this model's cache when it
+    /// picked it (session affinity); 0 when affinity was off or did not apply.
+    /// Compare with <see cref="CacheReadTokens"/> to see whether the belief held.
+    /// </summary>
+    public int WarmTokens { get; init; }
 }
 
 /// <summary>

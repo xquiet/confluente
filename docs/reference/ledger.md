@@ -20,7 +20,7 @@ Every served request appends one JSON object, one line, to
 | `ts` | string | Round-trip UTC timestamp of completion |
 | `model` | string | Registry id actually used |
 | `provider` | string | Provider that served it |
-| `reason` | string | `cheapest`, `forced`, `forced-failover`, or `dry-run:<reason>` |
+| `reason` | string | `cheapest`, `affinity` (session warmth changed the winner), `forced`, `forced-failover`, or `dry-run:<reason>` |
 | `classifier` | bool | Whether this was a permission-classifier request |
 | `billing` | string | `subscription` or `usage` |
 | `auth` | string? | `key_file`, `key_env`, or `passthrough`; null on dry-run |
@@ -40,6 +40,7 @@ Every served request appends one JSON object, one line, to
 | `cache_read_tokens` | int? | Prompt tokens the upstream served from its prefix cache; `null` when the provider reports none (not the same as `0`) |
 | `cache_write_tokens` | int? | Prompt tokens this request wrote to the upstream cache (Anthropic only); `null` when not reported |
 | `session` | string? | 8-hex digest identifying the conversation (hash of system prompt, first message and caller credential; no content). `null` for classifier rows and dry runs |
+| `warm_tokens` | int | Prompt tokens the router presumed warm in this model's cache (session affinity); `0` when affinity was off or did not apply. Compare with `cache_read_tokens` |
 | `switched_from` | string? | Model that served this session's previous request, when it differs and was within 30 minutes; marks a model handoff. `null` when the session stayed put or is new |
 
 ### Reading the cache fields

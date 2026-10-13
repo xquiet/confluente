@@ -64,3 +64,15 @@ credit_exhaustion_seconds: 1800
 # instead of queuing, so a runaway client cannot drive unbounded upstream
 # spend. 0 = no cap.
 max_concurrent_requests: 8
+# Session affinity: keep a conversation on the model whose provider cache is
+# still warm instead of abandoning it for a marginally cheaper rival and
+# paying a cold re-prefill of the whole prompt. A warm model is ranked with the
+# warm part of the prompt at its cache-hit rate (only models that publish one).
+# Off until the ledger's cache_read_tokens / warm_tokens columns have
+# confirmed the providers' caches behave as assumed.
+affinity: off
+# How long after serving a conversation a model is presumed to hold its
+# prefix in cache (Anthropic: ~5 minutes; the others are undocumented).
+affinity_ttl_seconds: 300
+# Prompts smaller than this skip affinity: a cold start is cheap and quick.
+switch_min_prefix_tokens: 20000

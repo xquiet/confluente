@@ -20,8 +20,9 @@ public sealed class RouteResult
 
     /// <summary>
     /// Why this model was chosen: <c>forced</c> (explicit model in the request
-    /// body, or a global pin), <c>cheapest</c> (the two-driver ranking), or
-    /// <c>forced-failover</c> (a forced route whose provider failed over).
+    /// body, or a global pin), <c>cheapest</c> (the two-driver ranking),
+    /// <c>affinity</c> (the ranking, where a warm session cache changed the
+    /// winner), or <c>forced-failover</c> (a forced route whose provider failed over).
     /// Recorded in the ledger.
     /// </summary>
     public string Reason { get; init; } = "";
@@ -60,6 +61,14 @@ public sealed class RouteResult
     /// ranking still prices every candidate at the miss rate.
     /// </summary>
     public double? RateCacheHitIn { get; init; }
+
+    /// <summary>
+    /// Prompt tokens the router presumed warm in the chosen model's provider
+    /// cache when it priced this request (session affinity); 0 when affinity
+    /// did not apply. Recorded in the ledger so the belief can be checked
+    /// against the measured <c>cache_read_tokens</c>.
+    /// </summary>
+    public int WarmTokens { get; init; }
 
     /// <summary>
     /// True when this is a Claude Code permission-classifier request
@@ -188,12 +197,21 @@ public static class Router
     /// returning it — reason <c>forced-failover</c>. When false (first
     /// attempt), forced routes bypass all exclusions by design (spec §4.3).
     /// </param>
+    /// <param name="warm">
+    /// Session affinity: model id to the prompt tokens its provider cache
+    /// probably still holds for this conversation. A candidate listed here is
+    /// ranked with that part of the prompt at its cache-hit rate (only when
+    /// the estimate reaches <paramref name="warmMinTokens"/>). Null or empty
+    /// disables it. Applies after every filter, so an unhealthy or
+    /// incapable model never survives on warmth, and never to a forced route.
+    /// </param>
+    /// <param name="warmMinTokens">Smallest estimated prompt for which <paramref name="warm"/> applies.</param>
     /// <returns>The chosen route, or null when nothing qualifies.</returns>
     public static RouteResult? Route(AnthropicRequest req, AppConfig cfg, PriceStore prices, string? pin,
         int estPromptTokens, out string diag, DateTime? utcNow = null, bool classifier = false,
         HashSet<string>? exclude = null, HashSet<string>? excludeProviders = null,
         bool subscriptionZeroCost = false, bool classifierSkipSubscription = true,
-        bool forcedFallsBack = false)
+        bool forcedFallsBack = false, IReadOnlyDictionary<string, int>? warm = null, int warmMinTokens = 0)
     {
         diag = "";
         var now = utcNow ?? DateTime.UtcNow;
@@ -262,30 +280,56 @@ public static class Router
             return null;
         }
 
-        var best = candidates
+        var useWarm = warm is { Count: > 0 } && estPromptTokens >= warmMinTokens;
+        var ranked = candidates
             .Select(m =>
             {
                 var subBilled = SubBilled(m);
-                var rate = prices.Entries.TryGetValue(m.Id, out var e)
-                    ? e.RateAt(now)
+                var hasEntry = prices.Entries.TryGetValue(m.Id, out var e);
+                var rate = hasEntry
+                    ? e!.RateAt(now)
                     : (CostIn: double.MaxValue, CostOut: double.MaxValue, Tier: "flat");
                 // Real cost (ledger/RouteResult) vs quality-adjusted score (rank).
                 // Quality floor keeps a 0/negative weight from exploding the score.
                 var q = m.Quality > 0.01 ? m.Quality : 0.01;
-                var cost = subBilled ? 0.0
+                var plain = subBilled ? 0.0
                     : rate.CostIn == double.MaxValue ? double.MaxValue
                     : Pricing.Cost(rate.CostIn, rate.CostOut, estPromptTokens, req.MaxTokens);
+                // Session affinity: the warm part of the prompt bills at the
+                // cache-hit rate. Only models that actually published one get
+                // the discount; the rest stay at the miss rate.
+                var warmTokens = 0;
+                var cost = plain;
+                if (useWarm && !subBilled && plain != double.MaxValue
+                    && warm!.TryGetValue(m.Id, out var w) && w > 0
+                    && e!.CacheHitRateAt(now) is double hit)
+                {
+                    warmTokens = Math.Min(w, estPromptTokens);
+                    cost = Pricing.Cost(rate.CostIn, rate.CostOut, hit,
+                        estPromptTokens - warmTokens, warmTokens, req.MaxTokens);
+                }
                 return (Model: m, Billed: subBilled, Tier: rate.Tier, RateIn: rate.CostIn, RateOut: rate.CostOut,
-                    Real: cost, Score: cost == double.MaxValue ? double.MaxValue : cost / q);
+                    Real: cost, Score: cost == double.MaxValue ? double.MaxValue : cost / q,
+                    PlainScore: plain == double.MaxValue ? double.MaxValue : plain / q, Warm: warmTokens);
             })
+            .ToList();
+        // At equal score a subscription-billed model loses to one that
+        // bills nothing: both cost 0 at the margin, but only the
+        // subscription draws down a shared quota. In practice this is a
+        // $0 local model tying the zero-cost claude-* entries. After that,
+        // a warm model beats a cold one, then the larger context wins.
+        var best = ranked
             .OrderBy(x => x.Score)
-            // At equal score a subscription-billed model loses to one that
-            // bills nothing: both cost 0 at the margin, but only the
-            // subscription draws down a shared quota. In practice this is a
-            // $0 local model tying the zero-cost claude-* entries.
             .ThenBy(x => x.Billed)
+            .ThenByDescending(x => x.Warm)
             .ThenByDescending(x => x.Model.Context)
             .First();
+        // Did warmth change the outcome? Rank again without it.
+        var affinityDecided = best.Warm > 0 && ranked
+            .OrderBy(x => x.PlainScore)
+            .ThenBy(x => x.Billed)
+            .ThenByDescending(x => x.Model.Context)
+            .First().Model.Id != best.Model.Id;
         if (best.Score == double.MaxValue)
         {
             diag = "no price data for any candidate model";
@@ -295,7 +339,7 @@ public static class Router
         {
             Model = best.Model,
             Provider = cfg.Providers[best.Model.Provider],
-            Reason = forcedSkipped ? "forced-failover" : "cheapest",
+            Reason = forcedSkipped ? "forced-failover" : affinityDecided ? "affinity" : "cheapest",
             Cost = best.Real,
             EstPromptTokens = estPromptTokens,
             PriceTier = best.Tier,
@@ -303,7 +347,8 @@ public static class Router
             RateCostOut = best.RateOut == double.MaxValue ? 0 : best.RateOut,
             RateCacheHitIn = prices.Entries.TryGetValue(best.Model.Id, out var bestEntry) ? bestEntry.CacheHitRateAt(now) : null,
             Classifier = classifier,
-            Billing = best.Billed ? "subscription" : "usage"
+            Billing = best.Billed ? "subscription" : "usage",
+            WarmTokens = best.Warm
         };
     }
 

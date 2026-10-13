@@ -1,7 +1,7 @@
 # Context handoff between models — audit and specification
 
-Status: **section 4.6 (ledger fields) implemented**; the rest is proposal. Findings are verified against the code at `a8bd7cb` and
-the ledger of 2026-10-12 (214 rows). Only 4.6 is implemented.
+Status: **4.1-4.4 and 4.6 implemented** (affinity ships `off`); 4.5 and the rollout are open. Findings are verified against the code at `a8bd7cb` and
+the ledger of 2026-10-12 (214 rows). 
 
 ## 1. Question
 
