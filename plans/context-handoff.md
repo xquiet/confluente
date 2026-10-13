@@ -1,7 +1,7 @@
 # Context handoff between models — audit and specification
 
-Status: **proposal**. Findings are verified against the code at `a8bd7cb` and
-the ledger of 2026-10-12 (214 rows). Nothing in section 4 is implemented.
+Status: **section 4.6 (ledger fields) implemented**; the rest is proposal. Findings are verified against the code at `a8bd7cb` and
+the ledger of 2026-10-12 (214 rows). Only 4.6 is implemented.
 
 ## 1. Question
 
@@ -144,7 +144,7 @@ would have helped when a session bounces between two backups.
 
 ### 4.6 Observability
 
-Ledger schema 2 (bump per `ledger.md`): add `cache_read_tokens`,
+**Implemented.** Additive nullable fields, so `schema` stays 1 (a bump is only for a field changing meaning): add `cache_read_tokens`,
 `cache_write_tokens` (from Anthropic usage and OpenAI
 `prompt_tokens_details.cached_tokens` / DeepSeek
 `prompt_cache_hit_tokens`), `session` (4.1 digest, 8 hex), and

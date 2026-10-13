@@ -106,6 +106,11 @@ public sealed class NativeCompletion
     public Dictionary<string, JsonElement>? Extra { get; set; }
 }
 
+/// <summary>Prompt-cache counters harvested from an Anthropic usage object.</summary>
+/// <param name="Read">Tokens served from the prefix cache; null when not reported.</param>
+/// <param name="Write">Tokens written to the cache by this request; null when not reported.</param>
+public readonly record struct NativeCacheUsage(int? Read, int? Write);
+
 /// <summary>
 /// Pure rewrite helpers for the anthropic-native relay, unit-testable without
 /// HTTP.
@@ -181,6 +186,50 @@ public static class NativeRelay
         }
         catch (JsonException) { }
         return (body, null, null, null);
+    }
+
+    /// <summary>
+    /// Reads the prompt-cache counters from an Anthropic usage object:
+    /// <c>cache_read_input_tokens</c> and <c>cache_creation_input_tokens</c>.
+    /// </summary>
+    /// <param name="usage">The <c>usage</c> object, or null.</param>
+    public static NativeCacheUsage ReadCache(JsonElement? usage) =>
+        new(ReadInt(usage, "cache_read_input_tokens"), ReadInt(usage, "cache_creation_input_tokens"));
+
+    /// <summary>
+    /// Pulls the cache counters out of a <c>message_start</c> /
+    /// <c>message_delta</c> event; empty for any other event or unparseable
+    /// data. Kept apart from <see cref="RewriteEvent"/> so that method's
+    /// shape — and its callers — stay as they are.
+    /// </summary>
+    public static NativeCacheUsage ReadEventCache(string evt, string data)
+    {
+        if (evt is not ("message_start" or "message_delta")) return default;
+        try
+        {
+            using var doc = JsonDocument.Parse(data);
+            var root = doc.RootElement;
+            JsonElement? usage = null;
+            if (evt == "message_start" && root.TryGetProperty("message", out var m)
+                && m.ValueKind == JsonValueKind.Object && m.TryGetProperty("usage", out var mu))
+                usage = mu;
+            else if (evt == "message_delta" && root.TryGetProperty("usage", out var du))
+                usage = du;
+            return ReadCache(usage);
+        }
+        catch (JsonException) { return default; }
+    }
+
+    /// <summary>Cache counters from a non-streaming response body; empty if unparseable.</summary>
+    public static NativeCacheUsage ReadCompletionCache(string body)
+    {
+        try
+        {
+            using var doc = JsonDocument.Parse(body);
+            return doc.RootElement.ValueKind == JsonValueKind.Object && doc.RootElement.TryGetProperty("usage", out var u)
+                ? ReadCache(u) : default;
+        }
+        catch (JsonException) { return default; }
     }
 
     private static int? ReadInt(JsonElement? obj, string name) =>
@@ -662,6 +711,14 @@ public sealed class AnthropicNativeClient
     private readonly string _xApp;
     private readonly string _beta;
     private readonly string _version;
+    /// <summary>
+    /// Prompt-cache counters from the last <see cref="StreamAsync"/> or
+    /// <see cref="CompleteAsync"/> call; empty until one reports them. A
+    /// property rather than a longer return tuple so existing callers keep
+    /// their shape.
+    /// </summary>
+    public NativeCacheUsage Cache { get; private set; }
+
     private readonly bool _stripThinking;
     private readonly bool _repairToolInput;
     private readonly bool _sanitizeSchema;
@@ -986,6 +1043,11 @@ public sealed class AnthropicNativeClient
                     }
 
             var r = NativeRelay.RewriteEvent(evt, data, modelId);
+            var cu = NativeRelay.ReadEventCache(evt, data);
+            // message_start carries the cache counters on Anthropic; some
+            // providers repeat or only finalize them in message_delta.
+            if (cu.Read is int cr && cr > 0 || Cache.Read == null) Cache = Cache with { Read = cu.Read ?? Cache.Read };
+            if (cu.Write is int cw && cw > 0 || Cache.Write == null) Cache = Cache with { Write = cu.Write ?? Cache.Write };
             // Z.ai reports 0 in message_start and the real counts in
             // message_delta — treat 0 as "not yet known".
             if (r.Input is int i && i > 0) input = i;
@@ -1147,6 +1209,7 @@ public sealed class AnthropicNativeClient
         var quota = HarvestQuota(response);
         var body = await response.Content.ReadAsStringAsync(ct);
         var r = NativeRelay.RewriteCompletion(body, modelId);
+        Cache = NativeRelay.ReadCompletionCache(body);
         var json = _synthesizeSignatures ? NativeRelay.EnsureThinkingSignatures(r.Json) : r.Json;
         var stopReason = r.StopReason;
         if (_inlineToolCalls && req.Tools is { Count: > 0 } &&

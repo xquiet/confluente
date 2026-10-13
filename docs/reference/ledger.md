@@ -36,6 +36,24 @@ Every served request appends one JSON object, one line, to
 | `unified_7d_utilization` | string? | Anthropic subscription header |
 | `unified_overage_status` | string? | Anthropic subscription header |
 | `latency_ms` | int | Wall time from request arrival to completion |
+| `request_id` | string? | 8-hex correlation id joining the console line, this row and any incident rows |
+| `cache_read_tokens` | int? | Prompt tokens the upstream served from its prefix cache; `null` when the provider reports none (not the same as `0`) |
+| `cache_write_tokens` | int? | Prompt tokens this request wrote to the upstream cache (Anthropic only); `null` when not reported |
+| `session` | string? | 8-hex digest identifying the conversation (hash of system prompt, first message and caller credential; no content). `null` for classifier rows and dry runs |
+| `switched_from` | string? | Model that served this session's previous request, when it differs and was within 30 minutes; marks a model handoff. `null` when the session stayed put or is new |
+
+### Reading the cache fields
+
+Providers disagree on whether `input_tokens` includes the cached part.
+Anthropic's `input_tokens` **excludes** cache reads (a fully cached turn shows
+`input_tokens` of 2), while the OpenAI-compatible wires' `prompt_tokens`
+**includes** them. So on `anthropic`-wire rows the full prompt is
+`input_tokens + cache_read_tokens + cache_write_tokens`, and on
+`openai`-wire rows it is `input_tokens` with `cache_read_tokens` as the cached
+share. A handoff's cold re-prefill shows up as a row with a `switched_from`
+and a low or zero `cache_read_tokens` next to a large prompt.
+
+These are additive nullable fields, so `schema` stays `1`.
 
 Dry-run entries carry `reason` prefixed `dry-run:`, set `auth`/`auth_fp` to null
 (no key was resolved), and leave `cost_actual` null.
