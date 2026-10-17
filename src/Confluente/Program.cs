@@ -116,7 +116,8 @@ var ledger = new Ledger(ledgerDir, cfg.Gateway.LedgerRetentionDays);
 var incidentLog = new IncidentLog(ledgerDir, cfg.Gateway.LedgerRetentionDays, cfg.Gateway.Incidents);
 if (cfg.Gateway.Incidents)
     Console.WriteLine($"[confluente] issues logged to {Path.Combine(ledgerDir, "incidents.jsonl")}");
-var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimit);
+var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimit,
+    utilizationLimit: cfg.Gateway.SubscriptionUtilizationLimit);
 var sessions = new SessionTracker();
 var failureTracker = new FailureTracker(cfg.Gateway.ProviderFailureLimit, cfg.Gateway.ProviderQuarantineSeconds);
 // Only subscription-eligible models can burn subscription quota, so the soft
@@ -307,9 +308,19 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         excludedProviders.UnionWith(failedProviders);
         // Excluded models: 429-quarantined (the hard backstop), plus any
         // subscription model that has reached subscription_quota_limit in the
-        // trailing 5h (the soft depletion filter).
+        // trailing 5h (the soft depletion filter), plus every subscription
+        // model while the reported utilization is over its limit. Each
+        // counter exclusion is noted once, so a switch off the subscription
+        // never happens silently.
         var excludedModels = quotaTracker.QuarantinedIds(now);
-        excludedModels.UnionWith(quotaTracker.ExhaustedIds(subscriptionModelIds, now));
+        var exhausted = quotaTracker.ExhaustedIds(subscriptionModelIds, now);
+        foreach (var id in quotaTracker.NewlyExhausted(exhausted))
+            Note(incidentLog, "quota_soft_filter", "anthropic", id, null,
+                $"{quotaTracker.CountInWindow(id, now)} subscription requests in 5h >= subscription_quota_limit {cfg.Gateway.SubscriptionQuotaLimit}",
+                isClassifier, attempt, failovers, requestId);
+        excludedModels.UnionWith(exhausted);
+        if (quotaTracker.UtilizationBlocked(now))
+            excludedModels.UnionWith(subscriptionModelIds);
         // Session affinity: models whose cache for this conversation is
         // probably still warm. Looked up per attempt, so a failover re-route
         // can land on a model that served the session moments ago.
@@ -354,6 +365,9 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             await RunAttempt(ctx, ct, req, routed, provider, modelDef, modelId, apiKey, keySource,
                 oauthPassthrough, http, nativeHeaders, ledger, quotaTracker, failovers, started, requestId, isClassifier, sessions, sessionKey);
             failureTracker.RecordSuccess(modelDef.Provider);
+            foreach (var notice in quotaTracker.DrainNotices())
+                Note(incidentLog, "quota_utilization", modelDef.Provider, modelId, null,
+                    notice, isClassifier, attempt, failovers, requestId);
             return;
         }
         catch (UpstreamException ex) when (canFailOver && QuotaExhaustion.IsCreditExhausted(ex.Status, ex.Body) && !ctx.Response.HasStarted)
@@ -1048,6 +1062,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
         ledger.Append(classifierRow);
         LogServed(classifierRow, req.Model, provider, modelDef);
         if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
+        if (routed.Billing == "subscription" && upQuota != null) quotaTracker.Observe(upQuota, DateTime.UtcNow);
         return;
     }
 
@@ -1152,6 +1167,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
     ledger.Append(row);
     LogServed(row, req.Model, provider, modelDef);
     if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
+    if (routed.Billing == "subscription" && upQuota != null) quotaTracker.Observe(upQuota, DateTime.UtcNow);
 }
 
 static object ErrorEnvelope(string type, string message) => new { type = "error", error = new { type, message } };
