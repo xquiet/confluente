@@ -122,6 +122,15 @@ public sealed class GatewaySettings
     public int SubscriptionQuotaLimit { get; set; }
 
     /// <summary>
+    /// Real-quota filter: the fraction (0-1) of the 5-hour or 7-day
+    /// subscription window, as Anthropic reports it in the
+    /// <c>anthropic-ratelimit-unified-*</c> headers, at which every
+    /// subscription model leaves routing until that window resets. A
+    /// <c>rejected</c> unified status trips it too. <c>0</c> disables it.
+    /// </summary>
+    public double SubscriptionUtilizationLimit { get; set; }
+
+    /// <summary>
     /// Provider quarantine threshold: consecutive upstream errors tolerated
     /// per provider before the router skips every model it serves for a
     /// cooldown. <c>0</c> disables the quarantine (each failing request still

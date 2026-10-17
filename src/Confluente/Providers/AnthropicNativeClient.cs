@@ -691,7 +691,11 @@ public static class BetaHeaders
 /// <param name="Unified5h">Rolling 5-hour utilization.</param>
 /// <param name="Unified7d">Rolling 7-day utilization.</param>
 /// <param name="OverageStatus">Whether the account is in overage.</param>
-public sealed record NativeQuota(string? Unified5h, string? Unified7d, string? OverageStatus);
+/// <param name="Status">Account verdict: allowed, allowed_warning or rejected.</param>
+/// <param name="Reset5h">When the 5-hour window resets (unix seconds).</param>
+/// <param name="Reset7d">When the 7-day window resets (unix seconds).</param>
+public sealed record NativeQuota(string? Unified5h, string? Unified7d, string? OverageStatus,
+    string? Status = null, string? Reset5h = null, string? Reset7d = null);
 
 /// <summary>
 /// Client for providers speaking the Anthropic Messages API natively.
@@ -1236,6 +1240,9 @@ public sealed class AnthropicNativeClient
         return new NativeQuota(
             Get("unified-5h-utilization"),
             Get("unified-7d-utilization"),
-            Get("unified-overage-status"));
+            Get("unified-overage-status"),
+            Get("unified-status"),
+            Get("unified-5h-reset"),
+            Get("unified-7d-reset"));
     }
 }

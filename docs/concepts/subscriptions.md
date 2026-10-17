@@ -99,13 +99,26 @@ route by ordinary cost.
 
 ## Quota management
 
-The real quota is shared with claude.ai and invisible to the gateway. Two
-mechanisms cope with that, both per model.
+The real quota is shared with claude.ai. Anthropic reports how much of it is
+spent on every subscription response; three mechanisms act on that.
+
+### Real-quota filter — the reported utilization
+
+```yaml
+subscription_utilization_limit: 0.95   # fraction of the 5h or 7d window; 0 = off
+```
+
+Each subscription response carries the account-wide 5-hour and 7-day
+utilization. Once either reaches the limit, or the unified status reads
+`rejected`, every subscription model drops out of routing until that window's
+reset time. With no reset header the block lasts ten minutes, then one request
+refreshes the reading. The switch is written once to `incidents.jsonl` as
+`quota_utilization`.
 
 ### Soft filter — a depletion estimate
 
 ```yaml
-subscription_quota_limit: 50   # per model, per rolling 5 hours; 0 = off
+subscription_quota_limit: 0   # per model, per rolling 5 hours; 0 = off
 ```
 
 The tracker counts subscription-billed requests in a rolling five-hour window,
@@ -114,7 +127,9 @@ hits the limit it drops out of the candidate set and routing falls through to
 paid models.
 
 This is an estimate, deliberately conservative. It cannot see what claude.ai
-has already spent.
+has already spent, and a fixed count trips early when several sessions run in
+parallel — prefer the real-quota filter. Each model it excludes is written once
+to `incidents.jsonl` as `quota_soft_filter`.
 
 ### Hard backstop — 429 quarantine
 

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using Confluente;
+using Confluente.Providers;
 using Xunit;
 
 namespace Confluente.Tests;
@@ -206,6 +207,102 @@ public class QuotaTrackerTests
         t.Quarantine("claude-opus-5", T0, 0);
         Assert.False(t.IsQuarantined("claude-opus-5", T0));
     }
+
+    // ---- real-quota filter: anthropic-ratelimit-unified-* readings ----
+
+    private static long Unix(DateTime t) => new DateTimeOffset(t).ToUnixTimeSeconds();
+
+    [Fact]
+    public void Observe_Disabled_NeverBlocks()
+    {
+        var t = new QuotaTracker(TempDir());
+        t.Observe(new NativeQuota("0.99", null, null, "rejected"), T0);
+        Assert.False(t.UtilizationBlocked(T0));
+        Assert.Empty(t.DrainNotices());
+    }
+
+    [Fact]
+    public void Observe_FiveHourOverLimit_BlocksUntilReset()
+    {
+        var t = new QuotaTracker(TempDir(), utilizationLimit: 0.95);
+        var reset = T0.AddHours(2);
+        t.Observe(new NativeQuota("0.96", "0.40", null, "allowed_warning", Unix(reset).ToString()), T0);
+        Assert.True(t.UtilizationBlocked(T0.AddHours(1)));
+        Assert.False(t.UtilizationBlocked(reset.AddSeconds(1)));
+        var notice = Assert.Single(t.DrainNotices());
+        Assert.Contains("5h utilization 0.96", notice);
+        Assert.Empty(t.DrainNotices());   // handed out once
+    }
+
+    [Fact]
+    public void Observe_UnderLimit_LiftsBlock()
+    {
+        var t = new QuotaTracker(TempDir(), utilizationLimit: 0.95);
+        t.Observe(new NativeQuota("0.97", null, null), T0);
+        Assert.True(t.UtilizationBlocked(T0.AddMinutes(1)));
+        t.Observe(new NativeQuota("0.10", "0.20", null), T0.AddMinutes(2));
+        Assert.False(t.UtilizationBlocked(T0.AddMinutes(3)));
+    }
+
+    [Fact]
+    public void Observe_NoReset_BlockExpiresForRecheck()
+    {
+        // No fresh header arrives while blocked, so the block must lapse on
+        // its own and let one request refresh the reading.
+        var t = new QuotaTracker(TempDir(), utilizationLimit: 0.95);
+        t.Observe(new NativeQuota("0.99", null, null), T0);
+        Assert.True(t.UtilizationBlocked(T0.AddMinutes(9)));
+        Assert.False(t.UtilizationBlocked(T0 + QuotaTracker.UtilizationRecheck));
+    }
+
+    [Fact]
+    public void Observe_RejectedStatus_Blocks()
+    {
+        var t = new QuotaTracker(TempDir(), utilizationLimit: 0.95);
+        t.Observe(new NativeQuota("0.50", null, null, "rejected"), T0);
+        Assert.True(t.UtilizationBlocked(T0.AddMinutes(1)));
+    }
+
+    [Fact]
+    public void Observe_SevenDayOverLimit_UsesWeeklyReset()
+    {
+        var t = new QuotaTracker(TempDir(), utilizationLimit: 0.95);
+        var reset7d = T0.AddDays(3);
+        t.Observe(new NativeQuota("0.30", "0.95", null, null, Unix(T0.AddHours(1)).ToString(), Unix(reset7d).ToString()), T0);
+        Assert.True(t.UtilizationBlocked(T0.AddDays(2)));
+        Assert.Contains("7d utilization", Assert.Single(t.DrainNotices()));
+    }
+
+    [Fact]
+    public void Observe_NoHeaders_KeepsState()
+    {
+        var t = new QuotaTracker(TempDir(), utilizationLimit: 0.95);
+        t.Observe(new NativeQuota("0.99", null, null), T0);
+        t.Observe(new NativeQuota(null, null, null), T0.AddMinutes(1));
+        Assert.True(t.UtilizationBlocked(T0.AddMinutes(2)));
+    }
+
+    [Theory]
+    [InlineData("0.42", 0.42)]
+    [InlineData("42%", 0.42)]
+    [InlineData("42", 0.42)]
+    [InlineData("1", 1.0)]
+    public void ParseUtilization_AcceptsFractionOrPercent(string raw, double expected) =>
+        Assert.Equal(expected, QuotaTracker.ParseUtilization(raw)!.Value, 6);
+
+    [Fact]
+    public void ParseUtilization_Garbage_IsNull() =>
+        Assert.Null(QuotaTracker.ParseUtilization("n/a"));
+
+    [Fact]
+    public void NewlyExhausted_AnnouncesEachTransitionOnce()
+    {
+        var t = new QuotaTracker(TempDir(), 1);
+        Assert.Equal(new[] { "claude-opus-5" }, t.NewlyExhausted(new HashSet<string> { "claude-opus-5" }));
+        Assert.Empty(t.NewlyExhausted(new HashSet<string> { "claude-opus-5" }));
+        Assert.Empty(t.NewlyExhausted(new HashSet<string>()));        // eligible again
+        Assert.Single(t.NewlyExhausted(new HashSet<string> { "claude-opus-5" }));
+    }
 }
 
 public class LedgerTests
@@ -360,4 +457,5 @@ public class LedgerTests
             new[] { "requests.jsonl", "requests-2026-09-15.jsonl", "requests-2026-09-14.jsonl" },
             files);
     }
+
 }

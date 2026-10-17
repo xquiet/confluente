@@ -586,6 +586,8 @@ public class NativeRelayTests
         Assert.Equal("0.42", quota.Unified5h);
         Assert.Equal("0.17", quota.Unified7d);
         Assert.Equal("rejected", quota.OverageStatus);
+        Assert.Equal("allowed_warning", quota.Status);
+        Assert.Equal("1792310400", quota.Reset5h);
     }
 
     private sealed class QuotaHeaderHandler : HttpMessageHandler
@@ -601,6 +603,8 @@ public class NativeRelayTests
             r.Headers.Add("anthropic-ratelimit-unified-5h-utilization", "0.42");
             r.Headers.Add("anthropic-ratelimit-unified-7d-utilization", "0.17");
             r.Headers.Add("anthropic-ratelimit-unified-overage-status", "rejected");
+            r.Headers.Add("anthropic-ratelimit-unified-status", "allowed_warning");
+            r.Headers.Add("anthropic-ratelimit-unified-5h-reset", "1792310400");
             return Task.FromResult(r);
         }
     }

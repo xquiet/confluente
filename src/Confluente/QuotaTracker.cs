@@ -3,6 +3,7 @@
 
 using System.Collections.Concurrent;
 using System.Text.Json;
+using Confluente.Providers;
 
 namespace Confluente;
 
@@ -17,11 +18,24 @@ namespace Confluente;
 /// claude.ai and invisible to the gateway, so this is a depletion estimate
 /// only; it removes candidates when a configured limit is hit, and never
 /// blocks at the default (limit 0 = off).</description></item>
+/// <item><description><b>Real-quota filter</b> — the account-wide
+/// utilization Anthropic reports in the <c>anthropic-ratelimit-unified-*</c>
+/// response headers. Once the 5-hour or 7-day window reaches the configured
+/// fraction (or the unified status reads <c>rejected</c>), every subscription
+/// model leaves routing until that window's reset, or for
+/// <see cref="UtilizationRecheck"/> when no reset was sent — no subscription
+/// request means no fresh header, so the block must expire on its own.</description></item>
 /// <item><description><b>Hard backstop</b> — a per-model 429 quarantine
 /// honoring <c>Retry-After</c>. Upstream throttling degrades per model (Opus
 /// throttles while Haiku keeps working), so quarantine targets the model,
 /// never the provider.</description></item>
 /// </list>
+/// <para>
+/// Both filters announce each transition into exclusion exactly once
+/// (<see cref="NewlyExhausted"/>, <see cref="DrainNotices"/>), so the
+/// incident log records why subscription models left routing instead of the
+/// switch happening silently.
+/// </para>
 /// <para>
 /// Concurrency: requests arrive in parallel, so the bench is a
 /// <see cref="Quarantine"/> and the per-model timestamp lists live in a
@@ -35,9 +49,20 @@ public sealed class QuotaTracker
     /// <summary>Length of the rolling usage window: five hours.</summary>
     public static readonly TimeSpan Window = TimeSpan.FromHours(5);
 
+    /// <summary>
+    /// How long a utilization block lasts when the upstream sent no reset
+    /// time; the next subscription request then refreshes the reading.
+    /// </summary>
+    public static readonly TimeSpan UtilizationRecheck = TimeSpan.FromMinutes(10);
+
     private readonly int _limitPerWindow;
+    private readonly double _utilizationLimit;
     private readonly ConcurrentDictionary<string, List<DateTime>> _requests = new();
     private readonly Quarantine _quarantine = new();
+    private readonly HashSet<string> _announced = new();
+    private readonly ConcurrentQueue<string> _notices = new();
+    private readonly object _utilizationLock = new();
+    private DateTime _utilizationBlockedUntil = DateTime.MinValue;
 
     /// <summary>
     /// Builds the tracker, replaying the ledger so a restart does not reset
@@ -48,9 +73,14 @@ public sealed class QuotaTracker
     /// Requests per model per window before the soft filter kicks in.
     /// <c>0</c> disables it.
     /// </param>
-    public QuotaTracker(string ledgerDir, int limitPerWindow = 0, DateTime? utcNow = null)
+    /// <param name="utilizationLimit">
+    /// Fraction (0-1) of a reported quota window at which subscription models
+    /// leave routing. <c>0</c> disables it.
+    /// </param>
+    public QuotaTracker(string ledgerDir, int limitPerWindow = 0, DateTime? utcNow = null, double utilizationLimit = 0)
     {
         _limitPerWindow = limitPerWindow;
+        _utilizationLimit = utilizationLimit;
         RebuildFromLedger(ledgerDir, utcNow ?? DateTime.UtcNow);
     }
 
@@ -181,4 +211,100 @@ public sealed class QuotaTracker
             if (Exhausted(id, now)) ids.Add(id);
         return ids;
     }
+
+    /// <summary>
+    /// The members of <paramref name="exhausted"/> not announced since they
+    /// last became eligible; models no longer exhausted are forgotten, so
+    /// their next exhaustion is announced again.
+    /// </summary>
+    public List<string> NewlyExhausted(HashSet<string> exhausted)
+    {
+        lock (_announced)
+        {
+            _announced.IntersectWith(exhausted);
+            var fresh = exhausted.Where(id => _announced.Add(id)).ToList();
+            return fresh;
+        }
+    }
+
+    /// <summary>
+    /// Folds one subscription response's quota headers into the real-quota
+    /// filter. A reading under the limit lifts any block; a reading at or
+    /// over it blocks until the window's reset. A no-op when disabled.
+    /// </summary>
+    public void Observe(NativeQuota quota, DateTime now)
+    {
+        if (_utilizationLimit <= 0) return;
+        var until = DateTime.MinValue;
+        string? why = null;
+        if (string.Equals(quota.Status, "rejected", StringComparison.OrdinalIgnoreCase))
+        {
+            until = ParseReset(quota.Reset5h) ?? now + UtilizationRecheck;
+            why = "unified status rejected";
+        }
+        if (ParseUtilization(quota.Unified5h) is double u5 && u5 >= _utilizationLimit)
+        {
+            until = Max(until, ParseReset(quota.Reset5h) ?? now + UtilizationRecheck);
+            why = FormattableString.Invariant($"5h utilization {u5:0.##} >= {_utilizationLimit:0.##}");
+        }
+        if (ParseUtilization(quota.Unified7d) is double u7 && u7 >= _utilizationLimit)
+        {
+            until = Max(until, ParseReset(quota.Reset7d) ?? now + UtilizationRecheck);
+            why = FormattableString.Invariant($"7d utilization {u7:0.##} >= {_utilizationLimit:0.##}");
+        }
+        // Nothing parseable at all says nothing about the quota — keep state.
+        if (why == null && ParseUtilization(quota.Unified5h) == null && ParseUtilization(quota.Unified7d) == null)
+            return;
+        lock (_utilizationLock)
+        {
+            var wasBlocked = _utilizationBlockedUntil > now;
+            _utilizationBlockedUntil = until;
+            if (why != null && !wasBlocked)
+                _notices.Enqueue($"{why}; subscription models excluded until {until:o}");
+        }
+    }
+
+    /// <summary>
+    /// True while the real-quota filter keeps every subscription model out of
+    /// routing.
+    /// </summary>
+    public bool UtilizationBlocked(DateTime now)
+    {
+        lock (_utilizationLock) return _utilizationBlockedUntil > now;
+    }
+
+    /// <summary>
+    /// Real-quota transitions not yet written to the incident log, oldest
+    /// first. Each is handed out once.
+    /// </summary>
+    public IEnumerable<string> DrainNotices()
+    {
+        while (_notices.TryDequeue(out var n)) yield return n;
+    }
+
+    // Anthropic reports a 0-1 fraction; a trailing % (or a value above 1) is
+    // read as a percentage so either spelling lands on the same scale.
+    public static double? ParseUtilization(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var s = raw.Trim();
+        var percent = s.EndsWith('%');
+        if (percent) s = s[..^1];
+        if (!double.TryParse(s, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out var v) || v < 0) return null;
+        return percent || v > 1 ? v / 100 : v;
+    }
+
+    // Unix seconds, or an ISO-8601 timestamp.
+    public static DateTime? ParseReset(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        if (long.TryParse(raw.Trim(), out var secs) && secs > 0)
+            return DateTimeOffset.FromUnixTimeSeconds(secs).UtcDateTime;
+        return DateTime.TryParse(raw, System.Globalization.CultureInfo.InvariantCulture,
+            System.Globalization.DateTimeStyles.AdjustToUniversal | System.Globalization.DateTimeStyles.AssumeUniversal,
+            out var when) ? when : null;
+    }
+
+    private static DateTime Max(DateTime a, DateTime b) => a > b ? a : b;
 }

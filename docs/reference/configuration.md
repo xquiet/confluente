@@ -27,7 +27,8 @@ price_ttl_days: 7
 auth_mode: both
 subscription_mode: auto
 classifier_subscription: off
-subscription_quota_limit: 50
+subscription_quota_limit: 0
+subscription_utilization_limit: 0.95
 provider_failure_limit: 3
 provider_quarantine_seconds: 60
 ```
@@ -85,7 +86,15 @@ Whether permission-classifier requests may use the subscription. Default `off`
 
 ### `subscription_quota_limit`
 Maximum subscription-billed requests per model per rolling five hours. `0`
-disables the soft filter; the 429 quarantine remains the real backstop.
+disables the soft filter; the 429 quarantine remains the real backstop. Each
+model it excludes is noted once in `incidents.jsonl` as `quota_soft_filter`.
+
+### `subscription_utilization_limit`
+Fraction (0-1) of Anthropic's reported 5-hour or 7-day subscription window
+(`anthropic-ratelimit-unified-*` response headers) at which every subscription
+model leaves routing until that window resets, or for ten minutes when no reset
+time was sent. A `rejected` unified status trips it too. `0` disables it. Each
+block is noted once in `incidents.jsonl` as `quota_utilization`.
 
 ### `provider_failure_limit`
 Consecutive upstream errors tolerated per provider before the router skips
