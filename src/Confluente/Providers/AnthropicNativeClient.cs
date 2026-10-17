@@ -1226,8 +1226,13 @@ public sealed class AnthropicNativeClient
 
     private static NativeQuota HarvestQuota(HttpResponseMessage response)
     {
+        // Anthropic sends these under the anthropic-ratelimit- prefix; the bare
+        // names the plan listed never appear on the wire, so harvesting only
+        // those left every ledger row null.
         string? Get(string name) =>
-            response.Headers.TryGetValues(name, out var v) ? v.FirstOrDefault() : null;
+            response.Headers.TryGetValues("anthropic-ratelimit-" + name, out var v)
+                || response.Headers.TryGetValues(name, out v)
+                ? v.FirstOrDefault() : null;
         return new NativeQuota(
             Get("unified-5h-utilization"),
             Get("unified-7d-utilization"),

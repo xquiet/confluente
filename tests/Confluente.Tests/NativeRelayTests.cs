@@ -571,6 +571,41 @@ public class NativeRelayTests
     }
 
     [Fact]
+    public async Task CompleteAsync_HarvestsPrefixedUnifiedQuotaHeaders()
+    {
+        var handler = new QuotaHeaderHandler();
+        var client = new AnthropicNativeClient(new HttpClient(handler), "http://stub", "k",
+            stripThinking: false);
+        var req = new AnthropicRequest
+        {
+            Model = "m",
+            MaxTokens = 8,
+            Messages = new() { new AnthropicMessage { Role = "user", Content = JsonSerializer.SerializeToElement("hi") } }
+        };
+        var (_, _, _, _, quota) = await client.CompleteAsync(req, "m", CancellationToken.None);
+        Assert.Equal("0.42", quota.Unified5h);
+        Assert.Equal("0.17", quota.Unified7d);
+        Assert.Equal("rejected", quota.OverageStatus);
+    }
+
+    private sealed class QuotaHeaderHandler : HttpMessageHandler
+    {
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var r = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(
+                    "{\"id\":\"m1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"m\",\"content\":[{\"type\":\"text\",\"text\":\"ok\"}],\"stop_reason\":\"end_turn\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}",
+                    Encoding.UTF8, "application/json")
+            };
+            r.Headers.Add("anthropic-ratelimit-unified-5h-utilization", "0.42");
+            r.Headers.Add("anthropic-ratelimit-unified-7d-utilization", "0.17");
+            r.Headers.Add("anthropic-ratelimit-unified-overage-status", "rejected");
+            return Task.FromResult(r);
+        }
+    }
+
+    [Fact]
     public async Task StreamAsync_MalformedContentBlockDelta_DoesNotThrow()
     {
         // Repair is enabled and a tool is present, so the buffering gate is open

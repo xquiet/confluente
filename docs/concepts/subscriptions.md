@@ -132,9 +132,9 @@ harvests them into the ledger:
 
 | Ledger field | Header |
 |---|---|
-| `unified_5h_utilization` | `unified-5h-utilization` |
-| `unified_7d_utilization` | `unified-7d-utilization` |
-| `unified_overage_status` | `unified-overage-status` |
+| `unified_5h_utilization` | `anthropic-ratelimit-unified-5h-utilization` |
+| `unified_7d_utilization` | `anthropic-ratelimit-unified-7d-utilization` |
+| `unified_overage_status` | `anthropic-ratelimit-unified-overage-status` |
 
 They are null when absent — an unparseable quota header never fails a request.
 
