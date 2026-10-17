@@ -12,6 +12,12 @@
 # config — the gateway resolves the ~/.secrets key files itself.
 #
 # Run the script directly (not sourced) to print usage.
+#
+# The launching wrappers run their body in a subshell — `name() ( ... )` —
+# so the ANTHROPIC_* exports reach only that claude process. Exporting into
+# the interactive shell left a plain `claude` afterwards still pointed at the
+# gateway instead of the subscription. `ccoff` cleans a shell that was
+# polluted before this change.
 
 # Repo root = the directory next to this script, resolved through symlinks
 # so the wrappers work from any CWD and wherever the repo is cloned.
@@ -35,7 +41,7 @@ _ccgw_token() {
     printf '%s' "$tok"
 }
 
-_ccgw() {
+_ccgw() (
     local model="$1"; shift
     local base token
 
@@ -76,7 +82,7 @@ _ccgw() {
     export CLAUDE_CODE_EFFORT_LEVEL="max"
 
     command claude "$@"
-}
+)
 
 ccgw()       { _ccgw auto "$@"; }          # two-driver routing (cheapest capable)
 ccdeepflash() { _ccgw deepseek-flash "$@"; }  # DeepSeek entry tier (cheap off-peak)
@@ -100,7 +106,7 @@ ccollamaqwen3() { _ccgw ollama-qwen3 "$@"; } # qwen3:8b — general instruct, th
 # gateway token travels alongside it in X-Confluente-Token. No
 # ANTHROPIC_AUTH_TOKEN here (it would displace the OAuth bearer), and any
 # inherited one is neutralized.
-ccclaude() {
+ccclaude() (
     local base token
     base="$(sed -n 's/^bind:[[:space:]]*//p' "$_CCGW_CFG" | head -n1 | tr -d '\r')"
     base="${base%/}"
@@ -130,8 +136,18 @@ ccclaude() {
     export CLAUDE_CODE_EFFORT_LEVEL="max"
 
     command claude "$@"
-}
+)
 ccsub() { ccclaude "$@"; }  # alias
+
+# Drop every variable the wrappers set, so a plain `claude` goes straight to
+# the subscription again.
+ccoff() {
+    unset ANTHROPIC_BASE_URL ANTHROPIC_AUTH_TOKEN ANTHROPIC_CUSTOM_HEADERS \
+        ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL \
+        ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL \
+        CLAUDE_CODE_AUTO_MODE_SERVER CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY \
+        CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT CLAUDE_CODE_EFFORT_LEVEL
+}
 
 # Add more models with one line, e.g.:
 #   ccglm47() { _ccgw glm-4.7 "$@"; }
@@ -148,6 +164,7 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     echo "  ccollama    local Ollama model, code-specialized (qwen2.5-coder:7b)"
     echo "  ccollamaqwen3  local Ollama model, general instruct (qwen3:8b)"
     echo "  ccclaude    Claude subscription (needs: claude setup-token)  alias: ccsub"
+    echo "  ccoff       clear gateway variables left in this shell"
     echo
     echo "  in-session model switch: /model <id>"
 fi

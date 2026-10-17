@@ -108,6 +108,11 @@ Beyond `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, each wrapper exports:
     requests. The subscription wrapper unsets it
     ([classifier billing](https://code.claude.com/docs/en/auto-mode-classifier-billing)).
 
+Each wrapper runs in a subshell, so these variables reach only the `claude` it
+launches. A plain `claude` typed afterwards in the same shell talks to
+Anthropic directly. A shell that still holds them from an older copy of
+`ccgw.sh` is cleaned with `ccoff`.
+
 ## The subscription wrapper
 
 `ccclaude` is different in one important way: it **unsets**
