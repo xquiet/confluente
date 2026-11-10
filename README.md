@@ -314,6 +314,19 @@ rsync -a --delete site/ user@host:/var/www/confluente/
 
 Set `site_url` in `mkdocs.yml` and `docs/CNAME` to the real domain first.
 
+## AI disclosure
+
+Confluente is developed with AI assistance. A portion of the code, tests and
+documentation was written with Anthropic's Claude, working through Claude
+Code under the maintainer's direction.
+
+The maintainer sets the design (see [`spec.md`](spec.md)), reviews every
+change before it is committed, and is responsible for what ships.
+
+Contributions written with AI tools are welcome under the same rules as any
+other: you must understand the change, have tested it, and be able to certify
+the DCO sign-off described in [`CONTRIBUTING.md`](CONTRIBUTING.md).
+
 ## Contributing
 
 See [`CONTRIBUTING.md`](CONTRIBUTING.md). Contributions are accepted under the
