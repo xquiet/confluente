@@ -37,6 +37,11 @@ systemctl --user enable --now confluente
 journalctl --user -u confluente -f
 ```
 
+Under the unit, the gateway writes to the journal natively, with real
+priorities and per-request fields: `journalctl --user -u confluente -p warning`
+shows only problems, and `CONFLUENTE_MODEL=glm-5.3` filters by model. To send
+the log to rsyslog or a JSON file as well, see [Logging](logging.md).
+
 To keep it running when you are not logged in:
 
 ```sh
