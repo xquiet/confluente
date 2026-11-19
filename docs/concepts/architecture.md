@@ -42,6 +42,7 @@ flowchart TD
 | Quota tracker | `QuotaTracker.cs` | Subscription usage estimate; 429 quarantine |
 | Ledger | `Ledger.cs` | One JSON line per request |
 | Auth | `Auth.cs` | Which client credentials are accepted |
+| Logging | `Logging/` | Console, journald, syslog and JSON sinks for the operational log — see [Logging](../operations/logging.md) |
 
 ## Two wires, two paths
 

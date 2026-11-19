@@ -8,6 +8,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using Confluente;
+using Confluente.Logging;
 using Confluente.Providers;
 using Confluente.Wire;
 using Microsoft.AspNetCore.Connections;
@@ -49,35 +50,71 @@ catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException)
     Environment.ExitCode = 1;
     return;
 }
+// Logging comes up before anything else can fail: a refusal to start must
+// reach the journal or syslog, not only a terminal nobody is watching. A
+// broken logging: block itself can only be reported on stderr.
+//
+// ledger_dir is a setting inside gateway.yaml: relative values resolve
+// against the config dir (not dotnet run's CWD), so `ledger` means
+// config/ledger regardless of how the gateway was launched. It is resolved
+// here because it is also where the fallback text log lives by default — the
+// one directory the packaged unit is guaranteed to be able to write.
+var ledgerDir = Path.IsPathRooted(cfg.Gateway.LedgerDir)
+    ? cfg.Gateway.LedgerDir
+    : Path.GetFullPath(Path.Combine(configDir, cfg.Gateway.LedgerDir));
+LogSinkSet logSinks;
+try { logSinks = LogSetup.Build(cfg.Gateway.Logging, configDir, ledgerDir); }
+catch (InvalidDataException ex)
+{
+    Console.Error.WriteLine($"[confluente] configuration error: {ex.Message}");
+    Environment.ExitCode = 1;
+    return;
+}
+// Disposed last, on every exit path: drains the queued sinks so a fatal
+// line still reaches a remote syslog before the process ends.
+using var logSinksLifetime = logSinks;
+var loggerFactory = logSinks.CreateFactory();
+var log = loggerFactory.CreateLogger(LogCategories.Gateway);
+var requestLog = loggerFactory.CreateLogger(LogCategories.Requests);
+foreach (var warning in logSinks.Warnings)
+    log.Warn(warning);
 // The token is the whole authentication boundary: every local process can
 // reach the loopback bind, so a shipped-default or empty token means no
 // boundary at all. Refuse to start rather than run wide open.
 if (cfg.Gateway.Token.Length == 0 || cfg.Gateway.Token == GatewaySettings.DefaultToken)
 {
-    Console.Error.WriteLine(
-        $"[confluente] refusing to start: 'token:' in {Path.Combine(configDir, "gateway.yaml")} is " +
-        $"{(cfg.Gateway.Token.Length == 0 ? "empty" : "still the shipped default")}.\n" +
-        $"             Set a secret value, e.g.: token: {Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(24)).ToLowerInvariant()}");
+    // No generated token in the hint: this line can reach the journal or a
+    // remote syslog, and a secret suggested there is a secret already leaked.
+    log.Critical(
+        $"refusing to start: 'token:' in {Path.Combine(configDir, "gateway.yaml")} is " +
+        $"{(cfg.Gateway.Token.Length == 0 ? "empty" : "still the shipped default")}. " +
+        "Mint one into token_file: openssl rand -hex 24 > ~/.secrets/confluente.key && chmod 600 ~/.secrets/confluente.key");
     Environment.ExitCode = 1;
     return;
 }
 // Warn about key files broader than 0600 — a key is a secret, and a file
 // written by hand under the default umask is group/other readable.
 foreach (var p in cfg.Providers.Values)
-    WarnLooseKeyFile(p.KeyFile, configDir);
+    WarnLooseKeyFile(log, p.KeyFile, configDir);
 foreach (var m in cfg.Models)
-    WarnLooseKeyFile(m.KeyFile, configDir);
-WarnLooseKeyFile(cfg.Gateway.TokenFile, configDir);
+    WarnLooseKeyFile(log, m.KeyFile, configDir);
+WarnLooseKeyFile(log, cfg.Gateway.TokenFile, configDir);
+foreach (var sink in cfg.Gateway.Logging.Sinks)
+    WarnLooseKeyFile(log, sink.KeyFile, configDir);
 // auth: none sends no credential at all — fine for a local Ollama server,
 // unsafe for anything reachable over the network. Warn rather than refuse:
 // a firewalled LAN box is a legitimate if unusual setup.
 foreach (var (name, p) in cfg.Providers)
     if (p.Auth == "none" && !IsLoopbackApiBase(p.ApiBase))
-        Console.Error.WriteLine(
-            $"[confluente] warning: provider '{name}' is auth: none but its api_base ('{p.ApiBase}') " +
-            "is not loopback — that sends every request with no credential to a non-local host.");
+        log.Warn($"provider '{name}' is auth: none but its api_base ('{p.ApiBase}') " +
+            "is not loopback — that sends every request with no credential to a non-local host.",
+            ("provider", name));
 
-Console.WriteLine($"[confluente] {AppVersion()} listening on {cfg.Gateway.Bind} (config {configDir})");
+log.Info($"{AppVersion()} listening on {cfg.Gateway.Bind} (config {configDir})",
+    ("version", AppVersion()), ("bind", cfg.Gateway.Bind), ("config_dir", configDir));
+// Say where the log goes whenever it is anywhere but this terminal.
+if (logSinks.Sinks.Count != 1 || logSinks.Sinks[0] is not ConsoleSink)
+    log.Info("logging to " + logSinks.Describe());
 var prices = PriceStore.Load(configDir, cfg.Models, cfg.Gateway.PriceTtlDays);
 // A local model's zero-priced seed is never fetched from anywhere and never
 // goes stale — "run prices update" would nag forever about a price that will
@@ -88,34 +125,28 @@ var unpricedProviderModels = cfg.Models
     .Select(m => m.Id).ToHashSet();
 foreach (var stale in prices.StaleModels(DateTime.UtcNow))
     if (!unpricedProviderModels.Contains(stale))
-        Console.WriteLine($"[confluente] price for '{stale}' is stale/unverified — run: dotnet run -- prices update");
+        log.Warn($"price for '{stale}' is stale/unverified — run: dotnet run -- prices update", ("model", stale));
 
 var pinFile = new PinFile(Path.Combine(configDir, ".force"));
-PrintStartupSummary(cfg, pinFile.Value);
+PrintStartupSummary(log, cfg, pinFile.Value);
 
 var builder = WebApplication.CreateSlimBuilder(args);
-// The bind-conflict path below reports itself in one line; the framework's
-// "Hosting failed to start" stack on top of it is pure noise. Any other
-// startup failure still crashes with the full unhandled-exception dump.
-builder.Logging.AddFilter("Microsoft.Extensions.Hosting.Internal.Host", LogLevel.Critical);
-// Framework request/lifetime chatter (6 info lines per request) buries the
-// gateway's own one-line-per-request summary; keep only warnings and up.
-builder.Logging.AddFilter("Microsoft", LogLevel.Warning);
+// The host logs through the same sinks. LogSetup.FrameworkRules keeps the
+// bind-conflict "Hosting failed to start" stack (reported below in one line)
+// and ASP.NET's six info lines per request out of them; any other startup
+// failure still crashes with the full unhandled-exception dump.
+LogSetup.Configure(builder.Logging, logSinks);
 builder.WebHost.UseUrls(cfg.Gateway.Bind);
 var app = builder.Build();
 
-// ledger_dir is a setting inside gateway.yaml: relative values resolve
-// against the config dir (not dotnet run's CWD), so `ledger` means
-// config/ledger regardless of how the gateway was launched. Everything that
-// writes or reads those files lives here; the middlewares below capture the
-// incident log, so this block sits before them.
-var ledgerDir = Path.IsPathRooted(cfg.Gateway.LedgerDir)
-    ? cfg.Gateway.LedgerDir
-    : Path.GetFullPath(Path.Combine(configDir, cfg.Gateway.LedgerDir));
+// Everything that writes or reads the ledger directory (resolved above, with
+// the logging setup) lives here; the middlewares below capture the incident
+// log, so this block sits before them.
 var ledger = new Ledger(ledgerDir, cfg.Gateway.LedgerRetentionDays);
-var incidentLog = new IncidentLog(ledgerDir, cfg.Gateway.LedgerRetentionDays, cfg.Gateway.Incidents);
+var incidentLog = new IncidentLog(ledgerDir, cfg.Gateway.LedgerRetentionDays, cfg.Gateway.Incidents,
+    logger: loggerFactory.CreateLogger(LogCategories.Incidents));
 if (cfg.Gateway.Incidents)
-    Console.WriteLine($"[confluente] issues logged to {Path.Combine(ledgerDir, "incidents.jsonl")}");
+    log.Info($"issues logged to {Path.Combine(ledgerDir, "incidents.jsonl")}");
 var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimit,
     utilizationLimit: cfg.Gateway.SubscriptionUtilizationLimit);
 var sessions = new SessionTracker();
@@ -345,7 +376,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         // Dry-run: routing decision + ledger entry, no backend call, no key needed.
         if (cfg.Gateway.DryRun)
         {
-            await WriteDryRun(ctx, ct, req, routed, modelId, modelDef, failovers, started, ledger, quotaTracker, requestId);
+            await WriteDryRun(ctx, ct, req, routed, modelId, modelDef, failovers, started, ledger, quotaTracker, requestId, requestLog);
             return;
         }
 
@@ -363,7 +394,8 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         try
         {
             await RunAttempt(ctx, ct, req, routed, provider, modelDef, modelId, apiKey, keySource,
-                oauthPassthrough, http, nativeHeaders, ledger, quotaTracker, failovers, started, requestId, isClassifier, sessions, sessionKey);
+                oauthPassthrough, http, nativeHeaders, ledger, quotaTracker, failovers, started, requestId, isClassifier, sessions, sessionKey,
+                requestLog);
             failureTracker.RecordSuccess(modelDef.Provider);
             foreach (var notice in quotaTracker.DrainNotices())
                 Note(incidentLog, "quota_utilization", modelDef.Provider, modelId, null,
@@ -379,7 +411,8 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             failureTracker.QuarantineProvider(modelDef.Provider, DateTime.UtcNow, cfg.Gateway.CreditExhaustionSeconds);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
-            Console.WriteLine($"[confluente] {modelDef.Provider}: out of credits/quota — benched {cfg.Gateway.CreditExhaustionSeconds}s, failing over");
+            log.Warn($"{modelDef.Provider}: out of credits/quota — benched {cfg.Gateway.CreditExhaustionSeconds}s, failing over",
+                ("provider", modelDef.Provider), ("model", modelId), ("status", (int)ex.Status), ("request_id", requestId));
             Note(incidentLog, "credit_exhausted", modelDef.Provider, modelId, (int)ex.Status,
                 ex.Body, isClassifier, attempt, failovers, requestId, cooldownSeconds: cfg.Gateway.CreditExhaustionSeconds);
             Note(incidentLog, "failover", modelDef.Provider, modelId, (int)ex.Status,
@@ -394,7 +427,8 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             var benched = failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
-            Console.WriteLine($"[confluente] {modelDef.Provider}/{modelId}: 429 rate limited — quarantined {ex.RetryAfterSeconds ?? 60}s, failing over");
+            log.Warn($"{modelDef.Provider}/{modelId}: 429 rate limited — quarantined {ex.RetryAfterSeconds ?? 60}s, failing over",
+                ("provider", modelDef.Provider), ("model", modelId), ("status", 429), ("request_id", requestId));
             Note(incidentLog, "model_quarantined", modelDef.Provider, modelId, 429,
                 ex.Body, isClassifier, attempt, failovers, requestId, cooldownSeconds: ex.RetryAfterSeconds ?? 60);
             Note(incidentLog, "failover", modelDef.Provider, modelId, 429,
@@ -412,7 +446,8 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             var benched = failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow, ex.RetryAfterSeconds);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
-            Console.WriteLine($"[confluente] {modelDef.Provider}/{modelId}: upstream {(int)ex.Status} — failing over");
+            log.Warn($"{modelDef.Provider}/{modelId}: upstream {(int)ex.Status} — failing over",
+                ("provider", modelDef.Provider), ("model", modelId), ("status", (int)ex.Status), ("request_id", requestId));
             Note(incidentLog, "upstream_error", modelDef.Provider, modelId, (int)ex.Status,
                 ex.Body, isClassifier, attempt, failovers, requestId, retryAfterSeconds: ex.RetryAfterSeconds);
             Note(incidentLog, "failover", modelDef.Provider, modelId, (int)ex.Status,
@@ -436,7 +471,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
                     $"{cfg.Gateway.ProviderFailureLimit} consecutive upstream errors", isClassifier, attempt, failovers, requestId,
                     cooldownSeconds: ex.RetryAfterSeconds ?? cfg.Gateway.ProviderQuarantineSeconds);
             var (sStatus, sType) = MapUpstream(ex.Status);
-            await WriteError(ctx, ct, sStatus, sType, UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body));
+            await WriteError(ctx, ct, sStatus, sType, UpstreamClientMessage(log, ex.Status, modelDef.Provider, ex.Body));
             return;
         }
         catch (UpstreamException ex)
@@ -444,7 +479,7 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             Note(incidentLog, "upstream_error", modelDef.Provider, modelId, (int)ex.Status,
                 ex.Body, isClassifier, attempt, failovers, requestId, retryAfterSeconds: ex.RetryAfterSeconds);
             var (status, errorType) = MapUpstream(ex.Status);
-            await WriteError(ctx, ct, status, errorType, UpstreamClientMessage(ex.Status, modelDef.Provider, ex.Body));
+            await WriteError(ctx, ct, status, errorType, UpstreamClientMessage(log, ex.Status, modelDef.Provider, ex.Body));
             return;
         }
         catch (HttpRequestException ex) when (canFailOver && !ctx.Response.HasStarted)
@@ -455,7 +490,8 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             var benched = failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
-            Console.WriteLine($"[confluente] {modelDef.Provider}: connection failed ({ex.InnerException?.Message ?? ex.Message}) — failing over");
+            log.Warn($"{modelDef.Provider}: connection failed ({ex.InnerException?.Message ?? ex.Message}) — failing over",
+                ("provider", modelDef.Provider), ("model", modelId), ("request_id", requestId));
             Note(incidentLog, "transport_error", modelDef.Provider, modelId, null,
                 ex.InnerException?.Message ?? ex.Message, isClassifier, attempt, failovers, requestId);
             Note(incidentLog, "failover", modelDef.Provider, modelId, null,
@@ -483,7 +519,8 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
             var benched = failureTracker.RecordFailure(modelDef.Provider, DateTime.UtcNow);
             failovers.Add(modelId);
             failedProviders.Add(modelDef.Provider);
-            Console.WriteLine($"[confluente] {modelDef.Provider} transport error ({ex.Message}) — failing over");
+            log.Warn($"{modelDef.Provider} transport error ({ex.Message}) — failing over",
+                ("provider", modelDef.Provider), ("model", modelId), ("request_id", requestId));
             Note(incidentLog, "transport_error", modelDef.Provider, modelId, null,
                 ex.Message, isClassifier, attempt, failovers, requestId);
             Note(incidentLog, "failover", modelDef.Provider, modelId, null,
@@ -519,9 +556,10 @@ catch (IOException ex) when (ex.InnerException is AddressInUseException)
     // A second instance on the same bind. The gateway already running keeps
     // serving — this one just says so in one line instead of dumping the
     // unhandled Kestrel stack.
-    Console.Error.WriteLine(
-        $"[confluente] cannot bind {cfg.Gateway.Bind}: address already in use — another instance is running.\n" +
-        $"             find it: ss -tlnp | grep {BindPort(cfg.Gateway.Bind)}   or kill it: pkill -f Confluente");
+    log.Critical(
+        $"cannot bind {cfg.Gateway.Bind}: address already in use — another instance is running. " +
+        $"Find it: ss -tlnp | grep {BindPort(cfg.Gateway.Bind)}   or kill it: pkill -f Confluente",
+        ("bind", cfg.Gateway.Bind));
     Environment.ExitCode = 1;
 }
 
@@ -530,23 +568,24 @@ catch (IOException ex) when (ex.InnerException is AddressInUseException)
 // Startup view of what routing will do: the mode (pin / default / auto) and
 // every enabled model grouped by provider, so the console says up front which
 // backends this instance can reach.
-static void PrintStartupSummary(AppConfig cfg, string? pin)
+static void PrintStartupSummary(ILogger log, AppConfig cfg, string? pin)
 {
     var mode = pin != null ? $"pinned to '{pin}' (.force)"
         : cfg.Gateway.DefaultModel != "auto" ? $"default model '{cfg.Gateway.DefaultModel}'"
         : "auto (two-driver ranking)";
-    Console.WriteLine($"[confluente] routing: {mode}{(cfg.Gateway.DryRun ? " — DRY RUN, no upstream calls" : "")}");
+    log.Info($"routing: {mode}{(cfg.Gateway.DryRun ? " — DRY RUN, no upstream calls" : "")}");
     foreach (var group in cfg.Models.Where(m => !m.Disabled).GroupBy(m => m.Provider))
     {
         var wire = cfg.Providers.TryGetValue(group.Key, out var p) ? p.Wire : "?";
-        Console.WriteLine($"[confluente]   {group.Key} ({wire}): {string.Join(", ", group.Select(m => m.Id))}");
+        log.Info($"  {group.Key} ({wire}): {string.Join(", ", group.Select(m => m.Id))}");
     }
 }
 
 // One line per served request: who asked for what, which provider/model
 // actually answered, why, and what it cost. Mirrors the ledger row, so the
-// console and the ledger never disagree.
-static void LogServed(LedgerEntry e, string? requested, ProviderDef provider, ModelDef modelDef)
+// console and the ledger never disagree; the fields carry the same values
+// for journald, syslog structured data and JSON.
+static void LogServed(ILogger log, LedgerEntry e, string? requested, ProviderDef provider, ModelDef modelDef)
 {
     var target = string.IsNullOrEmpty(modelDef.Upstream) || modelDef.Upstream == e.Model
         ? e.Model : $"{e.Model} [{modelDef.Upstream}]";
@@ -557,9 +596,18 @@ static void LogServed(LedgerEntry e, string? requested, ProviderDef provider, Mo
     var tags = new List<string> { e.Reason };
     if (e.Classifier) tags.Add("classifier");
     if (e.Failovers.Count > 0) tags.Add("after " + string.Join(",", e.Failovers));
-    Console.WriteLine(
-        $"[confluente] {DateTime.Now:HH:mm:ss} [{e.RequestId}] {asked} -> {e.Provider}/{target} ({provider.Wire}) " +
-        $"| {string.Join(", ", tags)} | {tokens} {cost} | {e.LatencyMs / 1000.0:0.0}s");
+    log.Info(
+        $"[{e.RequestId}] {asked} -> {e.Provider}/{target} ({provider.Wire}) " +
+        $"| {string.Join(", ", tags)} | {tokens} {cost} | {e.LatencyMs / 1000.0:0.0}s",
+        ("request_id", e.RequestId), ("requested", asked), ("provider", e.Provider), ("model", e.Model),
+        ("upstream_model", target == e.Model ? null : modelDef.Upstream), ("wire", provider.Wire),
+        ("reason", e.Reason), ("classifier", e.Classifier ? true : null),
+        ("failovers", e.Failovers.Count > 0 ? string.Join(",", e.Failovers) : null),
+        ("input_tokens", e.InputTokens), ("output_tokens", e.OutputTokens),
+        ("tokens_estimated", e.TokensEstimated ? true : null), ("billing", e.Billing),
+        ("cost_usd", e.Billing == "subscription" ? null : e.CostActual ?? e.CostEst),
+        ("cost_estimated", e.Billing != "subscription" && e.CostActual is null ? true : null),
+        ("latency_ms", e.LatencyMs));
 }
 
 // One incident row, with the fields every call site has. The detail is the
@@ -744,7 +792,7 @@ static bool IsLoopbackApiBase(string apiBase)
 // Emits one startup warning when a configured secret file is readable or
 // writable by group or other. A missing file is the loader's concern, not
 // here; an absent path simply skips the check.
-static void WarnLooseKeyFile(string keyFile, string configDir)
+static void WarnLooseKeyFile(ILogger log, string keyFile, string configDir)
 {
     if (string.IsNullOrEmpty(keyFile) || !OperatingSystem.IsLinux()) return;
     var path = Keys.ResolvePath(keyFile, configDir);
@@ -752,7 +800,7 @@ static void WarnLooseKeyFile(string keyFile, string configDir)
     const UnixFileMode groupOrOther = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
         | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
     if ((File.GetUnixFileMode(path) & groupOrOther) != 0)
-        Console.Error.WriteLine($"[confluente] warning: secret file '{keyFile}' is group/other accessible — run: chmod 600 {path}");
+        log.Warn($"secret file '{keyFile}' is group/other accessible — run: chmod 600 {path}");
 }
 
 // Writes an error to the client: a JSON envelope before the response has
@@ -780,7 +828,7 @@ static async Task WriteError(HttpContext ctx, CancellationToken ct, int statusCo
 // parseable verdict tag, matching the stop_sequences selector.
 static async Task WriteDryRun(HttpContext ctx, CancellationToken ct, AnthropicRequest req, RouteResult routed,
     string modelId, ModelDef modelDef, List<string> failovers, DateTime started, Ledger ledger,
-    QuotaTracker quotaTracker, string requestId)
+    QuotaTracker quotaTracker, string requestId, ILogger requestLog)
 {
     var text = routed.Classifier
         ? (req.StopSequences?.Contains("</severity>") == true
@@ -831,7 +879,7 @@ static async Task WriteDryRun(HttpContext ctx, CancellationToken ct, AnthropicRe
         LatencyMs = (int)(DateTime.UtcNow - started).TotalMilliseconds
     };
     ledger.Append(dryRow);
-    LogServed(dryRow, req.Model, routed.Provider, modelDef);
+    LogServed(requestLog, dryRow, req.Model, routed.Provider, modelDef);
     // Count it like the real path does: the ledger line says
     // billing: subscription, and the startup replay believes it, so skipping
     // this would leave the live counter disagreeing with the file it is
@@ -870,7 +918,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
     ProviderDef provider, ModelDef modelDef, string modelId, string apiKey, string keySource,
     bool oauthPassthrough, HttpClient http, NativeRequestHeaders nativeHeaders, Ledger ledger,
     QuotaTracker quotaTracker, List<string> failovers, DateTime started, string requestId, bool isClassifier,
-    SessionTracker sessions, string? sessionKey)
+    SessionTracker sessions, string? sessionKey, ILogger requestLog)
 {
     var auth = provider.Auth == "none" ? "none"
         : oauthPassthrough ? "passthrough"
@@ -1060,7 +1108,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
 
         var classifierRow = Row(classifier: true);
         ledger.Append(classifierRow);
-        LogServed(classifierRow, req.Model, provider, modelDef);
+        LogServed(requestLog, classifierRow, req.Model, provider, modelDef);
         if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
         if (routed.Billing == "subscription" && upQuota != null) quotaTracker.Observe(upQuota, DateTime.UtcNow);
         return;
@@ -1165,7 +1213,7 @@ static async Task RunAttempt(HttpContext ctx, CancellationToken ct, AnthropicReq
     }
     var row = Row(routed.Classifier);
     ledger.Append(row);
-    LogServed(row, req.Model, provider, modelDef);
+    LogServed(requestLog, row, req.Model, provider, modelDef);
     if (routed.Billing == "subscription") quotaTracker.Record(modelId, DateTime.UtcNow);
     if (routed.Billing == "subscription" && upQuota != null) quotaTracker.Observe(upQuota, DateTime.UtcNow);
 }
@@ -1200,9 +1248,9 @@ static string Truncate(string s, int n) => s.Length <= n ? s : s[..n] + "…";
 // messages by matching the upstream's wording, so a fixed message breaks that
 // recovery. The upstream's error.message (never the raw body) is appended,
 // passed through the same scrubbing.
-static string UpstreamClientMessage(HttpStatusCode status, string provider, string body)
+static string UpstreamClientMessage(ILogger log, HttpStatusCode status, string provider, string body)
 {
-    Console.Error.WriteLine($"[confluente] upstream {provider} {(int)status}: {Scrub(body)}");
+    log.Error($"upstream {provider} {(int)status}: {Scrub(body)}", ("provider", provider), ("status", (int)status));
     var msg = $"upstream {provider} returned {(int)status}";
     if (status == HttpStatusCode.BadRequest && UpstreamErrorMessage(body) is { Length: > 0 } detail)
         msg += ": " + Truncate(SecretScrub.Scrub(detail), 300);

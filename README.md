@@ -226,6 +226,33 @@ Forcing bypasses both drivers by design.
 Route reason, token counts, cost estimate and latency land in
 `config/ledger/*.jsonl` (or `ledger_dir:` in gateway.yaml).
 
+## Logging
+
+The operational log (startup, one line per request, failovers, upstream
+errors) can go to any mix of `console`, a plain-text `file`, the systemd
+journal (native, with `CONFLUENTE_*` fields per request), syslog
+(`unix:/dev/log`, UDP, TCP or TLS to a remote rsyslog) and JSON lines, each
+with its own level:
+
+```yaml
+# gateway.yaml
+logging:
+  sinks:
+    - type: journald
+    - type: syslog
+      target: tls://logs.example.lan:6514
+      ca_file: /etc/pki/rsyslog/ca.pem
+      incidents: true          # also ship every incidents.jsonl row
+```
+
+Without a `logging:` block the gateway writes to the journal when systemd
+started it and to the console otherwise; `sinks: [{type: file}]` forces file
+mode. Anything a sink cannot deliver (journal socket missing, syslog
+unreachable, queue full) goes to a fallback text file, `confluente.log` in the
+ledger directory, with a notice when the sink fails and when it recovers.
+Logging never blocks a request. See
+[`docs/operations/logging.md`](docs/operations/logging.md).
+
 ## Prices
 
 `config/models.yaml` prices are seeds (off-peak values + peak windows). Fetch

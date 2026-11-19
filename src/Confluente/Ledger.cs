@@ -183,8 +183,9 @@ public sealed class LedgerEntry
 }
 
 /// <summary>
-/// One append-only JSON-lines log on disk: a current file plus dated
-/// rotations (<c>&lt;base&gt;.jsonl</c> and <c>&lt;base&gt;-YYYY-MM-DD.jsonl</c>).
+/// One append-only line log on disk: a current file plus dated rotations
+/// (<c>&lt;base&gt;.jsonl</c> and <c>&lt;base&gt;-YYYY-MM-DD.jsonl</c>; the
+/// text log sink uses the same rules with <c>.log</c>).
 /// Extracted from what used to live inside <see cref="Ledger"/> so the
 /// incident log reuses the exact same rotation, pruning and file-mode rules
 /// instead of carrying a copy that would drift.
@@ -197,10 +198,11 @@ public sealed class LedgerEntry
 /// </remarks>
 public sealed class JsonlLog
 {
-    private const string Extension = ".jsonl";
+    private const string DefaultExtension = ".jsonl";
 
     private readonly string _dir;
     private readonly string _baseName;
+    private readonly string _extension;
     private readonly string _currentName;
     private readonly string _datedPrefix;
     private readonly int _retentionDays;
@@ -217,11 +219,19 @@ public sealed class JsonlLog
     /// Days of rotated files to keep; <c>0</c> disables pruning.
     /// </param>
     /// <param name="utcNow">Clock override for tests; defaults to <see cref="DateTime.UtcNow"/>.</param>
-    public JsonlLog(string dir, string baseName, int retentionDays = 0, Func<DateTime>? utcNow = null)
+    /// <param name="extension">File extension including the dot; <c>.jsonl</c> by default.</param>
+    /// <param name="restrictDir">
+    /// Set the directory owner-only. True for the ledger directory the
+    /// gateway owns; false for a directory the user named for a text log,
+    /// whose mode is theirs to choose (the files are still 0600).
+    /// </param>
+    public JsonlLog(string dir, string baseName, int retentionDays = 0, Func<DateTime>? utcNow = null,
+        string extension = DefaultExtension, bool restrictDir = true)
     {
         _dir = dir;
         _baseName = baseName;
-        _currentName = baseName + Extension;
+        _extension = extension;
+        _currentName = baseName + extension;
         _datedPrefix = baseName + "-";
         _retentionDays = retentionDays;
         _utcNow = utcNow ?? (() => DateTime.UtcNow);
@@ -229,7 +239,7 @@ public sealed class JsonlLog
         // These files record costs, bearer fingerprints and error details —
         // owner-only, not the umask default, so other local users cannot read
         // them.
-        if (OperatingSystem.IsLinux())
+        if (restrictDir && OperatingSystem.IsLinux())
             File.SetUnixFileMode(dir, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
         Prune();
     }
@@ -262,7 +272,7 @@ public sealed class JsonlLog
         var today = Day(_utcNow());
         if (day == today) return;
 
-        var dated = Path.Combine(_dir, _datedPrefix + day + Extension);
+        var dated = Path.Combine(_dir, _datedPrefix + day + _extension);
         if (File.Exists(dated))
         {
             // A dated file for that day already exists (e.g. a manual rotation
@@ -281,9 +291,9 @@ public sealed class JsonlLog
     {
         if (_retentionDays <= 0) return;
         var cutoff = _utcNow().Date.AddDays(-_retentionDays);
-        foreach (var file in Directory.EnumerateFiles(_dir, _datedPrefix + "*" + Extension))
+        foreach (var file in Directory.EnumerateFiles(_dir, _datedPrefix + "*" + _extension))
         {
-            if (TryParseDatedName(_baseName, Path.GetFileName(file), out var date) && date < cutoff)
+            if (TryParseDatedName(_baseName, Path.GetFileName(file), out var date, _extension) && date < cutoff)
                 File.Delete(file);
         }
     }
@@ -294,10 +304,11 @@ public sealed class JsonlLog
     /// monthly <c>requests-YYYY-MM.jsonl</c>, or a foreign name — so callers
     /// read it in full rather than skip it.
     /// </summary>
-    public static bool TryParseDatedName(string baseName, string fileName, out DateTime date)
+    public static bool TryParseDatedName(string baseName, string fileName, out DateTime date,
+        string extension = DefaultExtension)
     {
         date = default;
-        if (!fileName.EndsWith(Extension, StringComparison.Ordinal)) return false;
+        if (!fileName.EndsWith(extension, StringComparison.Ordinal)) return false;
         var stem = Path.GetFileNameWithoutExtension(fileName);
         if (!stem.StartsWith(baseName + "-", StringComparison.Ordinal)) return false;
         var middle = stem.Substring(baseName.Length + 1);
@@ -311,9 +322,9 @@ public sealed class JsonlLog
     /// </summary>
     public static IEnumerable<string> FilesNewestFirst(string dir, string baseName)
     {
-        var current = Path.Combine(dir, baseName + Extension);
+        var current = Path.Combine(dir, baseName + DefaultExtension);
         if (File.Exists(current)) yield return current;
-        foreach (var file in Directory.EnumerateFiles(dir, baseName + "-*" + Extension)
+        foreach (var file in Directory.EnumerateFiles(dir, baseName + "-*" + DefaultExtension)
                      .OrderByDescending(f => f, StringComparer.Ordinal))
             yield return file;
     }

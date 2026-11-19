@@ -125,6 +125,28 @@ undocumented; measure with the ledger's `cache_read_tokens` before raising it.
 Smallest estimated prompt for which affinity applies. Default `20000`. Below it
 a cold start costs little in money or time, so plain cheapest-wins is kept.
 
+### `logging`
+Where the operational log goes: `console`, `file`, `journald`, `syslog`
+(local, UDP, TCP or TLS) and `json`, in any combination, each with its own
+level. Anything a sink fails to deliver goes to a fallback text file,
+`confluente.log` in the ledger directory by default (`fallback: off`
+disables it).
+
+```yaml
+logging:
+  level: info
+  sinks:
+    - type: journald
+    - type: syslog
+      target: tls://logs.example.lan:6514
+      ca_file: /etc/pki/rsyslog/ca.pem
+      incidents: true
+```
+
+Absent: `journald` when systemd started the gateway with its output on the
+journal, `console` otherwise. Every key is described in
+[Logging](../operations/logging.md).
+
 ## providers.yaml
 
 A map of provider name to definition. The name is what `models.yaml` references

@@ -2,6 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
 using System.Text.Json;
+using Confluente.Logging;
+using Microsoft.Extensions.Logging;
 
 namespace Confluente;
 
@@ -79,6 +81,7 @@ public sealed class IncidentLog
 {
     private readonly JsonlLog _log;
     private readonly bool _enabled;
+    private readonly ILogger? _logger;
     private long _writeFailures;
 
     /// <summary>
@@ -92,9 +95,17 @@ public sealed class IncidentLog
     /// When false, appends are no-ops (config <c>incidents: false</c>).
     /// </param>
     /// <param name="utcNow">Clock override for tests; defaults to <see cref="DateTime.UtcNow"/>.</param>
-    public IncidentLog(string dir, int retentionDays = 0, bool enabled = true, Func<DateTime>? utcNow = null)
+    /// <param name="logger">
+    /// <see cref="LogCategories.Incidents"/> logger. Every incident is raised
+    /// on it as a structured warning — independently of
+    /// <paramref name="enabled"/>, so a deployment can ship incidents to
+    /// syslog or the journal and keep none on disk.
+    /// </param>
+    public IncidentLog(string dir, int retentionDays = 0, bool enabled = true, Func<DateTime>? utcNow = null,
+        ILogger? logger = null)
     {
         _enabled = enabled;
+        _logger = logger;
         _log = new JsonlLog(dir, "incidents", retentionDays, utcNow);
     }
 
@@ -108,12 +119,32 @@ public sealed class IncidentLog
     /// </summary>
     public void Append(IncidentEntry entry)
     {
+        _logger?.Warn(Describe(entry),
+            ("kind", entry.Kind), ("provider", entry.Provider), ("model", entry.Model),
+            ("status", entry.Status), ("retry_after_seconds", entry.RetryAfterSeconds),
+            ("cooldown_seconds", entry.CooldownSeconds), ("detail", entry.Detail),
+            ("classifier", entry.Classifier ? true : null), ("attempt", entry.Attempt),
+            ("failovers", entry.Failovers.Count > 0 ? string.Join(",", entry.Failovers) : null),
+            ("request_id", entry.RequestId));
         if (!_enabled) return;
         try { _log.Append(Serialize(entry)); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
             Interlocked.Increment(ref _writeFailures);
         }
+    }
+
+    /// <summary>
+    /// One-line prose for an incident event: kind, where, status, detail —
+    /// e.g. <c>incident failover: deepseek/deepseek-v4-flash 500 [ab12cd34]</c>.
+    /// </summary>
+    public static string Describe(IncidentEntry e)
+    {
+        var where = e.Provider is null ? "" : e.Model is null ? " " + e.Provider : $" {e.Provider}/{e.Model}";
+        var status = e.Status is int s ? " " + s : "";
+        var detail = string.IsNullOrEmpty(e.Detail) ? "" : " — " + e.Detail;
+        var id = e.RequestId is null ? "" : $" [{e.RequestId}]";
+        return $"incident {e.Kind}:{where}{status}{detail}{id}";
     }
 
     /// <summary>The exact JSON line <see cref="Append"/> would write — test seam.</summary>

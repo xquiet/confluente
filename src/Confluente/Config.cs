@@ -74,6 +74,13 @@ public sealed class GatewaySettings
     public bool Incidents { get; set; } = true;
 
     /// <summary>
+    /// Where the gateway's operational log goes: console, the systemd
+    /// journal, syslog (local or remote, optionally over TLS), JSON lines —
+    /// any combination. Absent: journald under systemd, console otherwise.
+    /// </summary>
+    public Confluente.Logging.LoggingSettings Logging { get; set; } = new();
+
+    /// <summary>
     /// When true, the gateway answers with the routing decision and writes a
     /// ledger entry without calling any backend. No provider key is needed.
     /// </summary>
@@ -641,6 +648,7 @@ public static class ConfigLoader
             .Build();
         var cfg = new AppConfig();
         cfg.Gateway = Read<GatewaySettings>(d, Path.Combine(dir, "gateway.yaml"));
+        cfg.Gateway.Logging = (cfg.Gateway.Logging ?? new()).Normalize();
         cfg.Providers = Read<Dictionary<string, ProviderDef>>(d, Path.Combine(dir, "providers.yaml"));
         cfg.Models = Read<List<ModelDef>>(d, Path.Combine(dir, "models.yaml"));
         // token_file wins over an inline token: the secret belongs outside a

@@ -84,3 +84,27 @@ affinity: on
 affinity_ttl_seconds: 300
 # Prompts smaller than this skip affinity: a cold start is cheap and quick.
 switch_min_prefix_tokens: 20000
+# Operational log destinations — any combination of console, file (plain
+# text, rotated daily), journald, syslog (unix:/dev/log, udp://, tcp://,
+# tls://) and json. Left unset, the gateway logs to the journal when systemd
+# started it (the packaged user unit) and to the console otherwise. Listing
+# sinks replaces that default; list only `- type: file` for file mode. Remote
+# syslog over udp:// or tcp:// is unencrypted; use tls:// off this machine.
+# incidents: true also sends one event per incidents.jsonl row to that sink.
+# Whatever a sink cannot deliver (journal or syslog down, queue full) goes to
+# the fallback text file, confluente.log in ledger_dir unless set; "off"
+# disables it. Full reference: docs/operations/logging.md.
+#
+# logging:
+#   level: info
+#   fallback: ""          # default <ledger_dir>/confluente.log; off = none
+#   retention_days: 30    # rotated text log files kept
+#   sinks:
+#     - type: journald
+#     - type: syslog
+#       target: tls://logs.example.lan:6514
+#       facility: local3
+#       ca_file: /etc/pki/rsyslog/ca.pem
+#       incidents: true
+#     - type: json
+#       path: ~/.config/confluente/events.jsonl
