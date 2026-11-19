@@ -58,6 +58,10 @@ public class IncidentLogTests
         var a = new IncidentEntry { Ts = "t1", Kind = "failover", Provider = "deepseek" };
         var b = new IncidentEntry { Ts = "t2", Kind = "upstream_error", Provider = "deepseek", Status = 500 };
         log.Append(a);
+        // Rotation keys on the file's real mtime: pin it to the fake clock's
+        // day, or on any other date the second append rotates the first line
+        // away to a dated file.
+        File.SetLastWriteTimeUtc(Path.Combine(dir, "incidents.jsonl"), T0);
         log.Append(b);
 
         var lines = File.ReadAllLines(Path.Combine(dir, "incidents.jsonl"));
