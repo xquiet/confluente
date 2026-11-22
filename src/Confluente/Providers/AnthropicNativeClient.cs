@@ -7,6 +7,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
+using System.Text.RegularExpressions;
 using Confluente.Wire;
 
 namespace Confluente.Providers;
@@ -278,6 +279,76 @@ public static class NativeRelay
         catch (JsonException) { return null; }
     }
 
+    /// <summary>
+    /// Matches a text block that holds one or more inline tool calls and
+    /// returns them in order, or null when the text does not start with a
+    /// call this request could execute.
+    /// </summary>
+    /// <remarks>
+    /// On a multi-step instruction qwen2.5-coder plans every step up front and
+    /// emits all the calls in ONE text block (live-probed 2026-11-22, three
+    /// shapes): the objects back to back separated by newlines; each object in
+    /// its own <c>```json</c> fence; and either of those followed by prose
+    /// (<c>DONE</c>). A single-object parse rejects all three, so the whole
+    /// block reached Claude Code as text and no tool ran.
+    /// <para>
+    /// Still conservative: the FIRST JSON value must be an object whose name
+    /// resolves to a tool the request defined, or nothing is converted.
+    /// Reading stops at the first thing that is not such a call; whatever
+    /// follows comes back in <paramref name="rest"/> and stays text.
+    /// </para>
+    /// </remarks>
+    /// <param name="text">The whole text block the model emitted.</param>
+    /// <param name="toolNames">Tool names from the client's request.</param>
+    /// <param name="rest">Text left after the last call, trimmed; empty when none.</param>
+    public static List<(string Name, string Args)>? MatchInlineToolCalls(
+        string text, IEnumerable<string> toolNames, out string rest)
+    {
+        rest = "";
+        var names = toolNames as IReadOnlyCollection<string> ?? toolNames.ToList();
+        // Fence lines carry no content of their own; drop them so fenced and
+        // bare calls parse the same way.
+        var bytes = Encoding.UTF8.GetBytes(FenceLine.Replace(text, ""));
+        var calls = new List<(string Name, string Args)>();
+        var pos = 0;
+        while (true)
+        {
+            while (pos < bytes.Length && bytes[pos] is (byte)' ' or (byte)'\n' or (byte)'\r' or (byte)'\t') pos++;
+            if (pos >= bytes.Length || bytes[pos] != (byte)'{') break;
+            if (ReadInlineCall(bytes.AsSpan(pos), names, out var consumed) is not { } call) break;
+            calls.Add(call);
+            pos += consumed;
+        }
+        if (calls.Count == 0) return null;
+        rest = Encoding.UTF8.GetString(bytes, pos, bytes.Length - pos).Trim();
+        return calls;
+    }
+
+    private static readonly Regex FenceLine = new(@"^[ \t]*```[A-Za-z]*[ \t]*\r?$", RegexOptions.Multiline | RegexOptions.Compiled);
+
+    // Parses ONE JSON value off the front of the span. AllowMultipleValues is
+    // what lets the reader stop there instead of rejecting what follows.
+    private static (string Name, string Args)? ReadInlineCall(
+        ReadOnlySpan<byte> utf8, IReadOnlyCollection<string> toolNames, out int consumed)
+    {
+        consumed = 0;
+        try
+        {
+            var reader = new Utf8JsonReader(utf8, new JsonReaderOptions { AllowMultipleValues = true });
+            using var doc = JsonDocument.ParseValue(ref reader);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return null;
+            if (!root.TryGetProperty("name", out var nm) || nm.ValueKind != JsonValueKind.String) return null;
+            var emitted = nm.GetString();
+            if (string.IsNullOrWhiteSpace(emitted)) return null;
+            var resolved = ResolveToolName(emitted.Trim(), toolNames);
+            if (resolved == null) return null;
+            consumed = (int)reader.BytesConsumed;
+            return (resolved, ExtractToolArgs(root));
+        }
+        catch (JsonException) { return null; }
+    }
+
     private static string? ResolveToolName(string emitted, IEnumerable<string> toolNames)
     {
         foreach (var t in toolNames)
@@ -309,8 +380,9 @@ public static class NativeRelay
     }
 
     /// <summary>
-    /// Rewrites a non-streaming Messages body whose only content block is an
-    /// inline tool-call text into a proper <c>tool_use</c> response.
+    /// Rewrites a non-streaming Messages body whose only content block is
+    /// inline tool-call text (one call or several, see
+    /// <see cref="MatchInlineToolCalls"/>) into proper <c>tool_use</c> blocks.
     /// </summary>
     /// <returns>The rewritten body, or null when no conversion applies.</returns>
     public static string? ConvertInlineToolCall(string body, IEnumerable<string> toolNames)
@@ -323,18 +395,24 @@ public static class NativeRelay
             if (content[0] is not JsonObject block || block["type"]?.GetValue<string>() != "text") return null;
             var text = block["text"]?.GetValue<string>()?.Trim();
             if (text == null) return null;
-            var match = MatchInlineToolCall(text, toolNames);
-            if (match == null) return null;
-            var (name, args) = match.Value;
-            JsonNode? argsNode = null;
-            try { argsNode = JsonNode.Parse(args); } catch (JsonException) { }
-            content[0] = new JsonObject
+            var calls = MatchInlineToolCalls(text, toolNames, out var rest);
+            if (calls == null) return null;
+            content.Clear();
+            // Prose the model put after its calls stays, ahead of them: text
+            // before tool_use is the order the Messages API itself produces.
+            if (rest.Length > 0) content.Add(new JsonObject { ["type"] = "text", ["text"] = rest });
+            foreach (var (name, args) in calls)
             {
-                ["type"] = "tool_use",
-                ["id"] = ToolUseId(),
-                ["name"] = name,
-                ["input"] = argsNode ?? new JsonObject()
-            };
+                JsonNode? argsNode = null;
+                try { argsNode = JsonNode.Parse(args); } catch (JsonException) { }
+                content.Add(new JsonObject
+                {
+                    ["type"] = "tool_use",
+                    ["id"] = ToolUseId(),
+                    ["name"] = name,
+                    ["input"] = argsNode ?? new JsonObject()
+                });
+            }
             obj["stop_reason"] = "tool_use";
             return obj.ToJsonString(Json.Snake);
         }
@@ -1094,12 +1172,16 @@ public sealed class AnthropicNativeClient
     }
 
     /// <summary>
-    /// Replaces a single-text-block message whose text is an inline tool call
-    /// (see <see cref="NativeRelay.MatchInlineToolCall"/>) with the equivalent
+    /// Replaces a single-text-block message whose text is one or more inline
+    /// tool calls (see <see cref="NativeRelay.MatchInlineToolCalls"/>) with the equivalent
     /// <c>tool_use</c> event sequence. Returns the events unchanged when no
     /// conversion applies.
     /// </summary>
-    private static List<(string Evt, string Data)> ConvertInlineStream(
+    /// <param name="events">The upstream's buffered SSE events, in arrival order.</param>
+    /// <param name="tools">Tools the client's request defined.</param>
+    /// <param name="modelId">Registry model id of the route.</param>
+    /// <returns>The event sequence to relay to the client.</returns>
+    public static List<(string Evt, string Data)> ConvertInlineStream(
         List<(string Evt, string Data)> events, List<AnthropicTool> tools, string modelId)
     {
         // Walk the buffered events once: count blocks and collect the text of
@@ -1133,33 +1215,51 @@ public sealed class AnthropicNativeClient
             }
         }
         if (hasToolUse || blocks.Count != 1 || !text.TryGetValue(blocks.Keys.First(), out var body)) return events;
-        var match = NativeRelay.MatchInlineToolCall(body.ToString().Trim(), tools.Select(t => t.Name));
-        if (match == null) return events;
-        var (name, args) = match.Value;
-        var start = new
+        var calls = NativeRelay.MatchInlineToolCalls(body.ToString().Trim(), tools.Select(t => t.Name), out var rest);
+        if (calls == null) return events;
+        // message_start must stay FIRST: the Anthropic SDK's stream
+        // accumulator rejects a content_block_start that arrives before it
+        // ("Unexpected event order"). Appending it after the rebuilt blocks,
+        // as this did until 2026-11-22, produced exactly that order.
+        var converted = events.Where(e => e.Evt == "message_start").ToList();
+        var index = 0;
+        // Trailing prose stays as a text block ahead of the calls, as in
+        // NativeRelay.ConvertInlineToolCall.
+        if (rest.Length > 0)
         {
-            type = "content_block_start",
-            index = 0,
-            content_block = new { type = "tool_use", id = "toolu_" + Guid.NewGuid().ToString("N")[..8], name, input = new { } }
-        };
-        var delta = new
+            converted.Add(("content_block_start", JsonSerializer.Serialize(
+                new { type = "content_block_start", index, content_block = new { type = "text", text = "" } }, Json.Snake)));
+            converted.Add(("content_block_delta", JsonSerializer.Serialize(
+                new { type = "content_block_delta", index, delta = new { type = "text_delta", text = rest } }, Json.Snake)));
+            converted.Add(("content_block_stop", JsonSerializer.Serialize(
+                new { type = "content_block_stop", index }, Json.Snake)));
+            index++;
+        }
+        foreach (var (name, args) in calls)
         {
-            type = "content_block_delta",
-            index = 0,
-            delta = new { type = "input_json_delta", partial_json = args }
-        };
-        var stopBlk = new { type = "content_block_stop", index = 0 };
-        var converted = new List<(string Evt, string Data)>
-        {
-            ("content_block_start", JsonSerializer.Serialize(start, Json.Snake)),
-            ("content_block_delta", JsonSerializer.Serialize(delta, Json.Snake)),
-            ("content_block_stop", JsonSerializer.Serialize(stopBlk, Json.Snake))
-        };
-        // Keep message_start (usage, rewritten model id happens later in
-        // ProcessEvent) and message_stop; force stop_reason to tool_use.
+            var start = new
+            {
+                type = "content_block_start",
+                index,
+                content_block = new { type = "tool_use", id = "toolu_" + Guid.NewGuid().ToString("N")[..8], name, input = new { } }
+            };
+            var delta = new
+            {
+                type = "content_block_delta",
+                index,
+                delta = new { type = "input_json_delta", partial_json = args }
+            };
+            converted.Add(("content_block_start", JsonSerializer.Serialize(start, Json.Snake)));
+            converted.Add(("content_block_delta", JsonSerializer.Serialize(delta, Json.Snake)));
+            converted.Add(("content_block_stop", JsonSerializer.Serialize(new { type = "content_block_stop", index }, Json.Snake)));
+            index++;
+        }
+        // Close with the upstream's own message_delta (usage) and
+        // message_stop; force stop_reason to tool_use. The model id in
+        // message_start is rewritten later, in ProcessEvent.
         foreach (var (evt, data) in events)
         {
-            if (evt == "message_start" || evt == "message_stop") converted.Add((evt, data));
+            if (evt == "message_stop") converted.Add((evt, data));
             if (evt == "message_delta")
             {
                 using var d = TryParse(data);

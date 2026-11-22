@@ -937,4 +937,138 @@ public class NativeRelayTests
                    "\"stop_reason\":\"tool_use\"}";
         Assert.Null(NativeRelay.ConvertInlineToolCall(body, ["Bash"]));
     }
+
+    // The three multi-call shapes below are qwen2.5-coder:7b output recorded
+    // live on 2026-11-22 for one "write the file, then run it" instruction
+    // (file content shortened).
+    private const string WriteCall =
+        "{\"name\": \"Write\", \"arguments\": {\"file_path\": \"/tmp/x/fib.py\", \"content\": \"print(55)\"}}";
+    private const string RunCall =
+        "{\"name\": \"Bash\", \"arguments\": {\"command\": \"python3 /tmp/x/fib.py\"}}";
+
+    [Fact]
+    public void MatchInlineToolCalls_NewlineSeparatedCalls_AllReturnedInOrder()
+    {
+        var calls = NativeRelay.MatchInlineToolCalls(WriteCall + "\n" + RunCall, ["Write", "Bash"], out var rest);
+        Assert.Equal(["Write", "Bash"], calls!.Select(c => c.Name));
+        Assert.Contains("python3 /tmp/x/fib.py", calls![1].Args);
+        Assert.Equal("", rest);
+    }
+
+    [Fact]
+    public void MatchInlineToolCalls_PrettyPrintedCallsThenProse_ProseReturnedAsRest()
+    {
+        var text = "{\n  \"name\": \"Write\",\n  \"arguments\": {\n    \"file_path\": \"/tmp/x/fib.py\",\n" +
+                   "    \"content\": \"print(55)\"\n  }\n}\n{\n  \"name\": \"Bash\",\n  \"arguments\": {\n" +
+                   "    \"command\": \"python3 /tmp/x/fib.py\"\n  }\n}\nDONE";
+        var calls = NativeRelay.MatchInlineToolCalls(text, ["Write", "Bash"], out var rest);
+        Assert.Equal(["Write", "Bash"], calls!.Select(c => c.Name));
+        Assert.Equal("DONE", rest);
+    }
+
+    [Fact]
+    public void MatchInlineToolCalls_FencedCalls_FencesIgnored()
+    {
+        var text = "```json\n" + WriteCall + "\n```\n```json\n" + RunCall + "\n```";
+        var calls = NativeRelay.MatchInlineToolCalls(text, ["Write", "Bash"], out var rest);
+        Assert.Equal(["Write", "Bash"], calls!.Select(c => c.Name));
+        Assert.Equal("", rest);
+    }
+
+    [Fact]
+    public void MatchInlineToolCalls_FirstValueNotACall_DoesNotFire()
+    {
+        // A real answer that merely mentions a call later is never rewritten.
+        Assert.Null(NativeRelay.MatchInlineToolCalls("{\"result\": 4}\n" + RunCall, ["Bash"], out _));
+        Assert.Null(NativeRelay.MatchInlineToolCalls("Run this:\n" + RunCall, ["Bash"], out _));
+        Assert.Null(NativeRelay.MatchInlineToolCalls("{\"name\": \"Nope\", \"arguments\": {}}", ["Bash"], out _));
+    }
+
+    [Fact]
+    public void MatchInlineToolCalls_UnknownOrTruncatedSecondCall_StopsThereAndKeepsItAsRest()
+    {
+        var unknown = "{\"name\": \"Nope\", \"arguments\": {}}";
+        var calls = NativeRelay.MatchInlineToolCalls(RunCall + "\n" + unknown, ["Bash"], out var rest);
+        Assert.Single(calls!);
+        Assert.Equal(unknown, rest);
+
+        // max_tokens cut the second call short
+        calls = NativeRelay.MatchInlineToolCalls(RunCall + "\n{\"name\": \"Bash\", \"argu", ["Bash"], out rest);
+        Assert.Single(calls!);
+        Assert.Equal("{\"name\": \"Bash\", \"argu", rest);
+    }
+
+    [Fact]
+    public void ConvertInlineToolCall_SeveralCallsAndProse_TextBlockThenOneToolUseEach()
+    {
+        var text = WriteCall + "\n" + RunCall + "\nDONE";
+        var body = new System.Text.Json.Nodes.JsonObject
+        {
+            ["content"] = new System.Text.Json.Nodes.JsonArray(
+                new System.Text.Json.Nodes.JsonObject { ["type"] = "text", ["text"] = text }),
+            ["stop_reason"] = "end_turn"
+        }.ToJsonString();
+        var converted = NativeRelay.ConvertInlineToolCall(body, ["Write", "Bash"]);
+        using var doc = System.Text.Json.JsonDocument.Parse(converted!);
+        var content = doc.RootElement.GetProperty("content");
+        Assert.Equal(3, content.GetArrayLength());
+        Assert.Equal("text", content[0].GetProperty("type").GetString());
+        Assert.Equal("DONE", content[0].GetProperty("text").GetString());
+        Assert.Equal("Write", content[1].GetProperty("name").GetString());
+        Assert.Equal("/tmp/x/fib.py", content[1].GetProperty("input").GetProperty("file_path").GetString());
+        Assert.Equal("Bash", content[2].GetProperty("name").GetString());
+        Assert.NotEqual(content[1].GetProperty("id").GetString(), content[2].GetProperty("id").GetString());
+        Assert.Equal("tool_use", doc.RootElement.GetProperty("stop_reason").GetString());
+    }
+
+    [Fact]
+    public void ConvertInlineStream_SeveralCalls_MessageStartFirstThenIndexedToolUseBlocks()
+    {
+        static string J(object o) => System.Text.Json.JsonSerializer.Serialize(o);
+        var events = new List<(string Evt, string Data)>
+        {
+            ("message_start", J(new { type = "message_start", message = new { id = "msg_1", content = Array.Empty<object>() } })),
+            ("content_block_start", J(new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } })),
+            // split mid-object, the way deltas really arrive
+            ("content_block_delta", J(new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text = WriteCall + "\n" + RunCall[..20] } })),
+            ("content_block_delta", J(new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text = RunCall[20..] + "\nDONE" } })),
+            ("content_block_stop", J(new { type = "content_block_stop", index = 0 })),
+            ("message_delta", J(new { type = "message_delta", delta = new { stop_reason = "end_turn" }, usage = new { output_tokens = 9 } })),
+            ("message_stop", J(new { type = "message_stop" })),
+        };
+        var tools = new List<Confluente.Wire.AnthropicTool> { new() { Name = "Write" }, new() { Name = "Bash" } };
+
+        var converted = AnthropicNativeClient.ConvertInlineStream(events, tools, "ollama-coder");
+
+        Assert.Equal(
+            ["message_start",
+             "content_block_start", "content_block_delta", "content_block_stop",   // text: DONE
+             "content_block_start", "content_block_delta", "content_block_stop",   // Write
+             "content_block_start", "content_block_delta", "content_block_stop",   // Bash
+             "message_delta", "message_stop"],
+            converted.Select(e => e.Evt));
+        var starts = converted.Where(e => e.Evt == "content_block_start")
+            .Select(e => System.Text.Json.JsonDocument.Parse(e.Data).RootElement).ToList();
+        Assert.Equal([0, 1, 2], starts.Select(s => s.GetProperty("index").GetInt32()));
+        Assert.Equal("text", starts[0].GetProperty("content_block").GetProperty("type").GetString());
+        Assert.Equal("Write", starts[1].GetProperty("content_block").GetProperty("name").GetString());
+        Assert.Equal("Bash", starts[2].GetProperty("content_block").GetProperty("name").GetString());
+        Assert.Contains("\"stop_reason\":\"tool_use\"", converted.Single(e => e.Evt == "message_delta").Data);
+        Assert.Contains("\"output_tokens\":9", converted.Single(e => e.Evt == "message_delta").Data);
+    }
+
+    [Fact]
+    public void ConvertInlineStream_RealAnswer_EventsUnchanged()
+    {
+        var events = new List<(string Evt, string Data)>
+        {
+            ("message_start", "{\"type\":\"message_start\",\"message\":{}}"),
+            ("content_block_start", "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}"),
+            ("content_block_delta", "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"The files are a and b.\"}}"),
+            ("content_block_stop", "{\"type\":\"content_block_stop\",\"index\":0}"),
+            ("message_stop", "{\"type\":\"message_stop\"}"),
+        };
+        var tools = new List<Confluente.Wire.AnthropicTool> { new() { Name = "Bash" } };
+        Assert.Same(events, AnthropicNativeClient.ConvertInlineStream(events, tools, "ollama-coder"));
+    }
 }
