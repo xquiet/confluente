@@ -267,6 +267,16 @@ app.MapPost("/v1/messages", async (HttpContext ctx) =>
         await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("authentication_error", authReason), ct);
         return;
     }
+    // Single-user rule: a subscription bearer is forwarded only for a client
+    // on this machine (Auth.IsLocalPeer has the why). 403, not 401 — a 401
+    // would send Claude Code off to refresh a credential that is fine.
+    if (Auth.IsOAuthBearer(ReadAuth(ctx)) && !Auth.IsLocalPeer(ctx.Connection.RemoteIpAddress))
+    {
+        Note(incidentLog, "auth_rejected", null, null, 403, Auth.RemoteSubscriptionReason, false, null, new List<string>(), null);
+        ctx.Response.StatusCode = (int)HttpStatusCode.Forbidden;
+        await ctx.Response.WriteAsJsonAsync(ErrorEnvelope("permission_error", Auth.RemoteSubscriptionReason), ct);
+        return;
+    }
     var nativeHeaders = new NativeRequestHeaders(
         ctx.Request.Headers["x-app"].ToString(),
         ctx.Request.Headers["anthropic-beta"].ToString(),

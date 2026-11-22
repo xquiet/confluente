@@ -67,6 +67,12 @@ the actual authentication, and a 401 maps back to the client. On a loopback
 bind this is exactly as strong as the static token, which is to say: it trusts
 the local user.
 
+**Subscription bearers are loopback-only.** Whatever the bind, an OAuth bearer
+is forwarded only when the TCP peer is this machine; any other source gets a
+403 and an `auth_rejected` incident. A subscription is licensed to one person,
+and this keeps a gateway on a wider bind from becoming a shared front for it.
+See [Subscriptions](../concepts/subscriptions.md).
+
 **Upstream responses are relayed, not sanitized.** The gateway rewrites model
 ids, and buffers and cleans classifier verdicts — nothing else. Model output
 reaches Claude Code as the provider sent it, which is the same trust position

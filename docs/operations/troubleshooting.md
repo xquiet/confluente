@@ -36,6 +36,14 @@ In `subscription` mode only an OAuth bearer (`sk-ant-oat01-…`) is accepted —
 an API key (`sk-ant-api01-…`) is not one. Mint a token with
 `claude setup-token`.
 
+## 403 permission_error: "subscription passthrough is single-user"
+
+The request carried a subscription OAuth bearer and came from another machine.
+A subscription is forwarded only for a client on the gateway's own host. Reach
+the gateway through an SSH tunnel, or use the static token so the request
+bills a provider API key. See
+[Subscriptions](../concepts/subscriptions.md).
+
 ## 529: "no model satisfies derived requirements"
 
 The message names what was required:

@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
 // SPDX-License-Identifier: AGPL-3.0-or-later
 
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -45,6 +46,44 @@ public static class Auth
     /// <param name="sent">The bearer value the client presented.</param>
     public static bool IsOAuthBearer(string sent) =>
         sent.StartsWith(OAuthPrefix, StringComparison.Ordinal);
+
+    /// <summary>
+    /// Error text for a subscription bearer that arrived from another machine
+    /// (see <see cref="IsLocalPeer"/>).
+    /// </summary>
+    public const string RemoteSubscriptionReason =
+        "subscription passthrough is single-user: an OAuth bearer is forwarded only for a client on this machine " +
+        "(use an SSH tunnel to reach the gateway remotely, or an API key for shared use)";
+
+    /// <summary>
+    /// True when the TCP peer is this machine — the only place a subscription
+    /// OAuth bearer may come from.
+    /// </summary>
+    /// <remarks>
+    /// The single-user rule, enforced rather than documented. A Claude
+    /// subscription covers the person who bought it: Anthropic's usage policy
+    /// forbids providing access to Claude through "services that route
+    /// requests through consumer subscriptions", and its Claude Code legal
+    /// page forbids intermediating Claude.ai credentials for other users. A
+    /// gateway on a non-loopback bind that forwarded whatever OAuth bearer a
+    /// remote client presented would be exactly that service. Refusing the
+    /// bearer unless the connection comes from loopback keeps passthrough to
+    /// the user sitting at this machine — or tunnelled into it over SSH,
+    /// which also arrives on loopback. Static-token clients are unaffected:
+    /// they bill a provider API key, which the commercial terms cover.
+    /// <para>
+    /// A null address means the transport has no IP peer (a Unix socket, the
+    /// in-memory test server). Neither is reachable from another machine.
+    /// </para>
+    /// </remarks>
+    /// <param name="remote"><c>HttpContext.Connection.RemoteIpAddress</c>.</param>
+    public static bool IsLocalPeer(IPAddress? remote)
+    {
+        if (remote == null) return true;
+        // ::ffff:127.0.0.1 on a dual-stack listener is still loopback.
+        if (remote.IsIPv4MappedToIPv6) remote = remote.MapToIPv4();
+        return IPAddress.IsLoopback(remote);
+    }
 
     /// <summary>
     /// Constant-time string equality, so a wrong token cannot be recovered one
