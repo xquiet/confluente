@@ -7,6 +7,34 @@ it the obvious first choice.
 Confluente supports this by forwarding the client's own OAuth token upstream,
 so the request bills against your subscription instead of an API key.
 
+!!! danger "One subscription, one user"
+    A Claude subscription covers the person who bought it. Anthropic's usage
+    policy forbids providing access to Claude through "services that route
+    requests through consumer subscriptions", and the Claude Code legal page
+    forbids intermediating Claude.ai credentials on behalf of other users.
+
+    Subscription passthrough is therefore for **you, on your own machine, with
+    your own login**. Do not put a passthrough gateway in front of a team, a
+    household, or customers. For shared use, give the `anthropic` provider an
+    API key (`auth: key`), which is billed under Anthropic's commercial terms.
+
+    The gateway enforces the machine boundary: an OAuth bearer is forwarded
+    only when the connection comes from loopback. From any other address the
+    request is refused with a 403 and an `auth_rejected` incident, whatever
+    the bind and `auth_mode` say. An SSH tunnel
+    ([Security](../operations/security.md)) arrives on loopback and keeps
+    working. It cannot tell two people on the same machine apart; that part
+    remains your responsibility.
+
+    Anthropic also states that it does not support routing Claude Code to
+    non-Claude models through a gateway. That is the whole point of this
+    project, so expect no help from Anthropic when a non-Claude route
+    misbehaves. This page is a description of the software, not legal advice;
+    read the current [Consumer Terms](https://www.anthropic.com/legal/consumer-terms),
+    [Usage Policy](https://www.anthropic.com/legal/aup) and
+    [Claude Code legal page](https://code.claude.com/docs/en/legal-and-compliance)
+    yourself.
+
 ## Setup
 
 1. Mint an OAuth token:
@@ -50,6 +78,10 @@ The gateway recognizes an OAuth bearer purely by its `sk-ant-oat01-` prefix. It
 verifies nothing against Anthropic — on a loopback bind the trust model is
 identical to the static token. An upstream 401 maps straight back to the
 client.
+
+A bearer is only accepted from a loopback connection (see the warning at the
+top of this page). On a non-loopback bind, remote clients can still use the
+static token and the provider's API key; they cannot use a subscription.
 
 | `auth_mode` | Accepts |
 |---|---|

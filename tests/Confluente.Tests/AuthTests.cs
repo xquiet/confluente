@@ -135,4 +135,25 @@ public class AuthTests
             "a," + BetaHeaders.ClaudeCode + "," + BetaHeaders.OAuth,
             BetaHeaders.Merge(" a , ,  "));
     }
+
+    [Theory]
+    [InlineData("127.0.0.1", true)]
+    [InlineData("127.0.0.53", true)]          // all of 127.0.0.0/8
+    [InlineData("::1", true)]
+    [InlineData("::ffff:127.0.0.1", true)]    // loopback seen through a dual-stack listener
+    [InlineData("192.168.1.20", false)]       // LAN client on a non-loopback bind
+    [InlineData("::ffff:192.168.1.20", false)]
+    [InlineData("10.0.0.5", false)]
+    [InlineData("2001:db8::1", false)]
+    public void IsLocalPeer_OnlyLoopbackMayPresentASubscriptionBearer(string ip, bool expected)
+    {
+        Assert.Equal(expected, Auth.IsLocalPeer(System.Net.IPAddress.Parse(ip)));
+    }
+
+    [Fact]
+    public void IsLocalPeer_NoIpPeer_IsLocal()
+    {
+        // Unix socket / in-memory test server: no address, not remotely reachable.
+        Assert.True(Auth.IsLocalPeer(null));
+    }
 }
