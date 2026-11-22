@@ -424,16 +424,20 @@
 
 - id: ollama-qwen3
   provider: ollama
-  upstream: qwen3:8b
-  # Architecture max is 40960 (ollama show qwen3:8b); this is the context
-  # Ollama actually runs it at (`ollama ps`). Nothing on the Anthropic wire
-  # can raise num_ctx per request, so the router's admission filter
-  # (context >= prompt + max_tokens) must be honest about what fits, or
-  # Ollama silently truncates past it. On the 6 GB RTX 3060 even 4096 spills
-  # ~16% to CPU (5.7 GB loaded); more context means a Modelfile tag with a
-  # bigger num_ctx and more spill. Tool calls come back as proper tool_use
-  # blocks, with thinking on or disabled (live-probed 2026-09-28).
-  context: 4096
+  # Local tag built from qwen3:8b with `PARAMETER num_ctx 8192`
+  # (`ollama create qwen3:8b-8k`). Architecture max is 40960; nothing on the
+  # Anthropic wire can raise num_ctx per request, so the router's admission
+  # filter (context >= prompt + max_tokens) must match what the tag really
+  # runs at, or Ollama silently truncates past it. The model does not fit
+  # the 6 GB RTX 3060 at any context; measured 2026-11-22:
+  #   4096 -> 84% GPU, 29 tok/s    8192 -> 80% GPU, 25 tok/s
+  #   12288 -> 75% GPU, 21 tok/s
+  # 8192 costs ~15% speed over the old 4096 and is the smallest window with
+  # real room: a Claude Code subagent request with two tools is already
+  # ~2000 prompt tokens. Tool calls come back as proper tool_use blocks,
+  # with thinking on or disabled (live-probed 2026-09-28).
+  upstream: qwen3:8b-8k
+  context: 8192
   auto_eligible: false
   caps: [tool-use:basic, thinking]
   prices:
@@ -450,11 +454,15 @@
   upstream: qwen2.5-coder:7b-8k
   context: 8192
   auto_eligible: true
-  # No caps on purpose. It has no thinking mode, and it answers tool calls
-  # as plain text (`{"name": "Bash", "arguments": ...}`) instead of tool_use
-  # blocks (live-probed 2026-09-28) — any tool-use cap would route it
-  # requests it breaks. Tool-less requests only.
-  caps: []
+  # tool-use:basic only. The model answers a tool-capable prompt with the
+  # call as plain text (`{"name": "Bash", "arguments": ...}`), several calls
+  # at once on a multi-step instruction; the ollama provider's
+  # inline_tool_calls turns those into tool_use blocks. Live-probed
+  # 2026-11-22 with two tools (Write, Bash): single calls, multi-turn with
+  # tool results, and a real Claude Code subagent request (~2000 prompt
+  # tokens) all came back as correct tool_use. Not tool-use:reliable — three
+  # or more tools and nested schemas are unverified. No thinking mode.
+  caps: [tool-use:basic]
   prices:
     cost_in: 0.0
     cost_out: 0.0
