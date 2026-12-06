@@ -113,7 +113,15 @@ doesn't answer, then export the gateway env contract (`ANTHROPIC_MODEL`,
 `ANTHROPIC_SMALL_FAST_MODEL=auto`, model discovery, unknown-model window
 enforcement disabled — the gateway's `/v1/models` advertises the real
 `context_window` per model) and launch `claude "$@"`. Switching models never
-touches key config; inside a session use `/model <id>`.
+touches key config.
+
+The wrappers do not alter Claude Code's own settings: the variables live only
+in the `claude` process they start, no client preference (effort, permissions)
+is set, and `~/.claude` is never written. One thing is outside their control:
+typing `/model <id>` in a session makes Claude Code save that id as its
+default for all later sessions. Switch with the `/model` picker and `s` (this
+session only), or start the wrapper for the model you want; the wrappers print
+a notice on exit if the saved default changed.
 
 Add a model with one line: `ccglm47() { _ccgw glm-4.7 "$@"; }`. Every provider
 goes through the gateway — a `ccdeepflash`/`ccdeeppro`/`ccqwenflash` left over
@@ -207,7 +215,7 @@ signatures or a rejected `thinking` field, by matching that wording. A generic
 
 | Lever | How | Scope |
 |---|---|---|
-| `/model <id>` in Claude Code | `export ANTHROPIC_MODEL=auto` + `/model glm-5.3-flash` | session |
+| `/model` picker in Claude Code, `s` to apply | `export ANTHROPIC_MODEL=auto`, then pick `glm-5.3-flash` and press `s` | session (typed `/model <id>` also saves it as Claude Code's default) |
 | `dotnet run --project src/Confluente -- force glm-5.3-flash` | writes `.force` in config dir | global |
 | `dotnet run --project src/Confluente -- force auto` | clears the pin | — |
 | `default_model: glm-5.3-flash` in `gateway.yaml` | non-`auto` value acts as a pin | global |

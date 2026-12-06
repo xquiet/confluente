@@ -209,7 +209,9 @@ The script runs as a child process: the
 .B ANTHROPIC_*
 and
 .B CLAUDE_CODE_*
-variables it sets die with it and the calling shell stays clean.
+variables it sets die with it and the calling shell stays clean. It sets
+only what routing through the gateway needs and never writes Claude Code's
+own settings.
 .PP
 If the gateway is not answering, the script asks to bring one up: the
 .B confluente.service
@@ -223,7 +225,9 @@ Model id to request, e.g.
 or
 .B kimi-k3
 (default: \fBauto\fR, the gateway's two-driver routing). Inside a session,
-\fB/model <id>\fR switches model without restarting.
+open the \fB/model\fR picker and press \fBs\fR to switch for that session
+only. Typing \fB/model <id>\fR also saves the id as Claude Code's default
+for every later session; the script reports it on exit and reverts nothing.
 .TP
 .B \-s\fR, \fB\-\-subscription
 Subscription session: claude authenticates with its own OAuth token (run

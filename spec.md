@@ -421,7 +421,8 @@ export ANTHROPIC_MODEL=auto
 export ANTHROPIC_SMALL_FAST_MODEL=auto            # background tasks stay cheap
 ```
 
-(or the same as an `env` block in `settings.json`.) Leave `ANTHROPIC_API_KEY`
+Set these per session (the wrappers do), not in a `settings.json` `env` block:
+there they redirect every Claude Code session to the gateway. Leave `ANTHROPIC_API_KEY`
 empty (not unset) so auth falls through to the gateway token. If gateway models
 aren't discovered, set `CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1`. MCP tool
 search is disabled by default on non-first-party base URLs — expected.

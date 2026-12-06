@@ -46,8 +46,12 @@ If Claude Code does not offer `auto` in its model list:
 export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
 ```
 
-The [wrappers](wrappers.md) do all of this for you, and check the gateway is
-actually running first.
+These exports last as long as the shell: every `claude` started from it goes
+through the gateway. Do not copy them into `~/.bashrc` or into the `env` block
+of Claude Code's `settings.json` unless that is what you want for all sessions.
+
+The [wrappers](wrappers.md) do all of this for you, scoped to a single
+`claude` process, and check the gateway is actually running first.
 
 ## 3. Watch what it decides
 
@@ -86,7 +90,8 @@ Two ways, both bypassing the routing drivers entirely:
 
 === "Per session"
 
-    Use `/model <id>` inside Claude Code, or set `ANTHROPIC_MODEL` to a
+    Use the `/model` picker inside Claude Code and press `s` (typing
+    `/model <id>` also saves it as your default), or set `ANTHROPIC_MODEL` to a
     registry id instead of `auto`.
 
 === "Globally"
