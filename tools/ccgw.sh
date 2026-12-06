@@ -18,6 +18,11 @@
 # the interactive shell left a plain `claude` afterwards still pointed at the
 # gateway instead of the subscription. `ccoff` cleans a shell that was
 # polluted before this change.
+#
+# The wrappers set only what routing through the gateway needs. They do not
+# set client preferences: CLAUDE_CODE_EFFORT_LEVEL=max was exported here
+# until 2026-11-27 and silently overrode the effort level saved in Claude
+# Code's own settings for every gateway session.
 
 # Repo root = the directory next to this script, resolved through symlinks
 # so the wrappers work from any CWD and wherever the repo is cloned.
@@ -39,6 +44,36 @@ _ccgw_token() {
     fi
     [[ -n "$tok" ]] || { echo "empty gateway token" >&2; return 1; }
     printf '%s' "$tok"
+}
+
+# Claude Code's saved default model, read-only. `/model <id>` typed inside a
+# session writes that id into Claude Code's own settings.json as the default
+# for new sessions, and no launch option prevents it (--settings, --model and
+# --setting-sources were all tried, 2026-11-27). After a gateway session that
+# can leave a registry id such as glm-5.3 as the default, which a plain
+# `claude` then sends to Anthropic. The wrappers never write that file; they
+# compare the value before and after and say so when it moved.
+_ccgw_saved_model() {
+    local f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+    [[ -r "$f" ]] || return 0
+    tr -d '\n' < "$f" | grep -o '"model"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n1 |
+        sed 's/.*:[[:space:]]*"\(.*\)"/\1/'
+}
+
+_ccgw_warn_saved() {
+    local before="$1" after
+    after="$(_ccgw_saved_model)"
+    [[ "$after" == "$before" ]] && return 0
+    {
+        echo
+        echo "confluente: this session changed Claude Code's saved default model:"
+        echo "  ${before:-(none)} -> ${after:-(none)}"
+        echo "  File: ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json (key \"model\"). Nothing was reverted."
+        echo "  A plain 'claude' now starts on that model. If it is a gateway id, run"
+        echo "  'claude' and pick a Claude model with /model, or edit the key back."
+        echo "  To switch without saving: start the wrapper for that model, or open"
+        echo "  the /model picker and press 's' (this session only)."
+    } >&2
 }
 
 _ccgw() (
@@ -79,9 +114,13 @@ _ccgw() (
     # enforce its 200k assumption; the gateway's /v1/models carries the real
     # context_window per model.
     export CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1
-    export CLAUDE_CODE_EFFORT_LEVEL="max"
 
+    local saved status
+    saved="$(_ccgw_saved_model)"
     command claude "$@"
+    status=$?
+    _ccgw_warn_saved "$saved"
+    return "$status"
 )
 
 ccgw()       { _ccgw auto "$@"; }          # two-driver routing (cheapest capable)
@@ -133,9 +172,13 @@ ccclaude() (
     export ANTHROPIC_DEFAULT_HAIKU_MODEL="auto"
     export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
     export CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1
-    export CLAUDE_CODE_EFFORT_LEVEL="max"
 
+    local saved status
+    saved="$(_ccgw_saved_model)"
     command claude "$@"
+    status=$?
+    _ccgw_warn_saved "$saved"
+    return "$status"
 )
 ccsub() { ccclaude "$@"; }  # alias
 
@@ -146,7 +189,7 @@ ccoff() {
         ANTHROPIC_MODEL ANTHROPIC_SMALL_FAST_MODEL \
         ANTHROPIC_DEFAULT_OPUS_MODEL ANTHROPIC_DEFAULT_SONNET_MODEL ANTHROPIC_DEFAULT_HAIKU_MODEL \
         CLAUDE_CODE_AUTO_MODE_SERVER CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY \
-        CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT CLAUDE_CODE_EFFORT_LEVEL
+        CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT
 }
 
 # Add more models with one line, e.g.:
@@ -166,5 +209,6 @@ if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
     echo "  ccclaude    Claude subscription (needs: claude setup-token)  alias: ccsub"
     echo "  ccoff       clear gateway variables left in this shell"
     echo
-    echo "  in-session model switch: /model <id>"
+    echo "  in-session model switch: /model picker, then 's' (this session only)."
+    echo "  Typing /model <id> saves that id as Claude Code's default."
 fi

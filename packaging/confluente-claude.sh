@@ -10,8 +10,9 @@
 #
 # The first argument that does not begin with '-' is taken as the model id
 # (default: auto, the gateway's two-driver routing). Everything else is
-# passed to claude untouched. Inside a session, /model <id> switches model
-# without restarting.
+# passed to claude untouched. Inside a session, switch model from the /model
+# picker with 's' (this session only): typing /model <id> also saves that id
+# as Claude Code's default for every later session, gateway or not.
 #
 # The script runs as a child process, so the ANTHROPIC_* and CLAUDE_CODE_*
 # variables it sets die with it: the calling shell stays clean. If the
@@ -63,7 +64,9 @@ Usage:
   $PROG -s [claude-argument...]
 
   model            model id to request (default: auto — the gateway's
-                   two-driver routing). In-session: /model <id>.
+                   two-driver routing). In-session: the /model picker,
+                   then 's' (this session only). Typing /model <id> saves
+                   that id as Claude Code's default.
   -s, --subscription
                    subscription session: claude authenticates with its own
                    OAuth token (run \`claude setup-token\` once); the gateway
@@ -99,6 +102,35 @@ cc_cleanup() {
 trap cc_cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+
+# Claude Code's saved default model, read-only. `/model <id>` typed inside a
+# session writes that id into Claude Code's own settings.json as the default
+# for new sessions, and no launch option prevents it (--settings, --model and
+# --setting-sources were all tried, 2026-11-27). After a gateway session that
+# can leave a registry id such as glm-5.3 as the default, which a plain
+# `claude` then sends to Anthropic. This script never writes that file; it
+# compares the value before and after and says so when it moved.
+cc_saved_model() {
+    cc_f="${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json"
+    [ -r "$cc_f" ] || return 0
+    tr -d '\n' < "$cc_f" | grep -o '"model"[[:space:]]*:[[:space:]]*"[^"]*"' | head -n1 |
+        sed 's/.*:[[:space:]]*"\(.*\)"/\1/'
+}
+
+cc_warn_saved() {
+    cc_after="$(cc_saved_model)"
+    [ "$cc_after" = "$1" ] && return 0
+    cat >&2 <<EOF
+
+$PROG: this session changed Claude Code's saved default model:
+  ${1:-(none)} -> ${cc_after:-(none)}
+  File: ${CLAUDE_CONFIG_DIR:-$HOME/.claude}/settings.json (key "model"). Nothing was reverted.
+  A plain 'claude' now starts on that model. If it is a gateway id, run
+  'claude' and pick a Claude model with /model, or edit the key back.
+  To switch without saving: run '$PROG <model>', or open the /model
+  picker and press 's' (this session only).
+EOF
+}
 
 cc_healthy() {
     curl -fsS --max-time 1 "$CC_BIND/healthz" >/dev/null 2>&1
@@ -235,7 +267,14 @@ fi
 # real context_window per model.
 export CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY=1
 export CLAUDE_CODE_DISABLE_UNKNOWN_MODEL_WINDOW_ENFORCEMENT=1
-export CLAUDE_CODE_EFFORT_LEVEL=max
+# Nothing else: only what routing through the gateway needs. Client
+# preferences (effort level and the like) stay whatever Claude Code's own
+# settings say — CLAUDE_CODE_EFFORT_LEVEL=max was exported here until
+# 2026-11-27 and overrode the saved effort level in every gateway session.
 
 # Not exec: the EXIT trap must survive to stop a gateway we started here.
+CC_SAVED_MODEL="$(cc_saved_model)"
 claude "$@"
+CC_STATUS=$?
+cc_warn_saved "$CC_SAVED_MODEL"
+exit "$CC_STATUS"

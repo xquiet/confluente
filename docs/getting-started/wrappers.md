@@ -78,7 +78,18 @@ Every provider is reached through the gateway this way — a `ccdeepflash`,
 provider's `/anthropic` endpoint directly) is shadowed by the sourced
 functions and can be removed from `~/.bashrc`.
 
-Inside a session, `/model <id>` switches model without restarting.
+To change model, start the wrapper for that model. Inside a running session,
+open the `/model` picker and press `s`, which switches for that session only.
+
+!!! warning "Typing `/model <id>` saves the id as Claude Code's default"
+    Claude Code writes a typed `/model <id>` (and Enter in the picker) into
+    its own `~/.claude/settings.json` as the default for new sessions. After
+    `/model glm-5.3` in a gateway session, a plain `claude` asks Anthropic for
+    `glm-5.3`. `/effort <level>` is saved the same way. No launch option
+    turns this off; `--settings`, `--model` and `--setting-sources` were
+    tested and all still save. The wrappers cannot prevent it, so they report
+    it: on exit they print a notice when the saved default model changed
+    during the session. They never revert it or write that file.
 
 ## What they set, and why
 
@@ -97,9 +108,6 @@ Beyond `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, each wrapper exports:
 :   Background tasks route through the same two drivers instead of pinning a
     model, so they stay cheap.
 
-`CLAUDE_CODE_EFFORT_LEVEL=max`
-:   A client-side setting, unrelated to routing.
-
 `CLAUDE_CODE_AUTO_MODE_SERVER=0`
 :   Auto mode's server-side safety checks can run only on an Anthropic
     upstream, and a static session never reaches one. This setting stops
@@ -107,6 +115,30 @@ Beyond `ANTHROPIC_BASE_URL` and `ANTHROPIC_AUTH_TOKEN`, each wrapper exports:
     eligible" notice. Auto mode keeps working with its own classifier
     requests. The subscription wrapper unsets it
     ([classifier billing](https://code.claude.com/docs/en/auto-mode-classifier-billing)).
+
+## What they leave alone
+
+The wrappers change how one `claude` process reaches its models and nothing
+else about Claude Code:
+
+- They never read or write `~/.claude/settings.json`, `~/.claude.json` or the
+  credentials file. The only access is one read of the saved `model` value
+  before and after the session, for the notice described above.
+- They set no client preference. Effort level, permission mode, hooks,
+  plugins and MCP servers are whatever your Claude Code settings say.
+- Nothing is installed into shell start-up files or `/etc/profile.d`.
+- The gateway itself never touches Claude Code's files.
+
+For the length of the session the variables above do take precedence over the
+matching settings: `ANTHROPIC_MODEL` over the saved `model`, and in the
+subscription wrapper the `ANTHROPIC_DEFAULT_*_MODEL` variables over the
+`opus`, `sonnet` and `haiku` aliases. That is what routing through the gateway
+means, and it ends with the process.
+
+Avoid making the gateway variables permanent. Exporting them in `~/.bashrc`,
+or putting them in the `env` block of Claude Code's `settings.json`, points
+every `claude` you start at the gateway, including the ones you meant to run
+against Anthropic directly.
 
 Each wrapper runs in a subshell, so these variables reach only the `claude` it
 launches. A plain `claude` typed afterwards in the same shell talks to

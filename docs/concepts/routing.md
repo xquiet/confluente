@@ -127,7 +127,7 @@ user has already made.
 
 | Method | Scope | Mechanism |
 |---|---|---|
-| `model` field in the request | One request | `/model <id>` in Claude Code, or `ANTHROPIC_MODEL` |
+| `model` field in the request | One request | The `/model` picker in Claude Code (`s` keeps it to the session; see [Wrappers](../getting-started/wrappers.md)), or `ANTHROPIC_MODEL` |
 | `config/.force` | Global | `confluente force <id>`; read per request |
 | `default_model` | Global | `gateway.yaml`; used when no `.force` exists |
 
