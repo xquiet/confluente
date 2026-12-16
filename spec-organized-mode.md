@@ -1,7 +1,8 @@
 # Organized mode — role-based delegation (draft spec)
 
-Status: **draft for discussion**, 2026-11-22; Colibri added 2026-12-06 (section
-6.6). Nothing here is implemented.
+Status: **draft for discussion**, 2026-11-22; Colibri added 2026-12-06 and
+probed 2026-12-16 (section 6.6). Roles are not implemented; the same split works
+today through forced routes (6.2, 6.6).
 This document is an addendum to `spec.md`; section 12 lists the edits `spec.md`
 needs before any code lands (CONTRIBUTING invariant: routing changes go through
 the spec first).
@@ -315,16 +316,29 @@ with a Vulkan GPU, streaming experts from disk. Its launcher `coli serve`
 exposes an OpenAI-compatible API and an Anthropic Messages API on the same
 port (default `127.0.0.1:8000`).
 
-The facts below were read from the installed package
-(`/usr/libexec/colibri/openai_server.py`) on 2026-12-06. **No request has been
-sent yet**: the first model was still downloading. Everything marked
-"to probe" belongs to milestone M0c.
+**Live results, 2026-12-16** (colibri 2.4.0, `qwen3-coder-q3` =
+Qwen3-Coder-30B-A3B Q3, `COLI_VULKAN=1 coli serve --ctx 32768 --ram 12`, RTX
+3060 6 GB). A CPU-heavy build was running at the same time, so the timings are
+pessimistic.
+
+| Check | Result |
+|---|---|
+| Claude planner (subscription) delegating to an `implementer` subagent with `model: colibri-coder` | Works. Planner turns went to `claude-sonnet-5`, all ten subagent turns to Colibri; files correct, tests pass. 5 min 16 s, part of it spent on Bash calls the test's own permission list refused. |
+| Implementer agent alone (two files, run the test) | Works. 4 turns, 139 s, 2000 to 2700 prompt tokens. |
+| Tool calls, 2 and 5 simple tools | 9 of 9 correct through the gateway. Directly from Colibri 9 of 11 came back as text (see below). |
+| Plain question with tools present | Answered `2+2` with a Bash call: over-eager, harmless for an implementer. |
+| Speed | About 4 to 9 tok/s generation. First subagent turn 80 to 92 s, later turns 7 to 42 s. |
+| CPU only (no `COLI_VULKAN=1`) | 85 to 130 s for a 400-token prompt. Not usable. |
+| Server stopped | Connection refused, failover in the same request. |
+| Five parallel requests, `--max-queue 2` | Three served in turn, two got 429 and failed over to `ollama-coder`. |
+| `auto` with one or two tools and no `thinking` | Picks Colibri over `ollama-coder` (larger context wins the `$0` tie). |
+| `auto` with the real Claude Code shape (`thinking: adaptive`) or three or more tools | Colibri filtered: no `thinking` and no `tool-use:reliable` cap. `waive` is needed, as for `ollama-coder`. |
 
 **What Colibri gives the mode that Ollama on this machine does not.** It is
 bounded by RAM and disk speed, not by the 6 GB card, so it can run a 30B-class
 coder (`qwen3-coder`, Qwen3-Coder-30B-A3B) or a general model with thinking
 and tools (`qwen36-35b`, Qwen3.6-35B-A3B) with a context far above 8192. The
-price is speed, which is unmeasured here.
+price is speed: roughly a fifth of `ollama-coder` on this machine.
 
 **Integration is configuration only.** No gateway code names Ollama, and none
 needs to name Colibri:
@@ -335,13 +349,14 @@ colibri:
   api_base: http://127.0.0.1:8000   # anthropic leg appends /v1/messages
   wire: anthropic
   auth: none                        # or key_env: COLI_API_KEY, see below
+  inline_tool_calls: true           # Qwen3-Coder drops its opening tag
 
 # models.yaml
-colibri-qwen3-coder:
+- id: colibri-coder
   provider: colibri
-  upstream: <the id coli serve reports in /v1/models>
-  context: <the --ctx the server runs with>
-  caps: [...]                       # from the M0c probe, not from the model card
+  upstream: qwen3-coder-30b-a3b-colibri   # the id /v1/models reports
+  context: 32768                    # the --ctx the server runs with
+  caps: [tool-use:basic]
   auto_eligible: false              # pool member only, never plain auto
 ```
 
@@ -349,36 +364,36 @@ colibri-qwen3-coder:
 |---|---|
 | `/v1/messages`, `/v1/messages/count_tokens`, Anthropic SSE with keepalive events, Anthropic error envelope | `wire: anthropic` leg, relayed near-verbatim. |
 | One model per `coli serve` process; a request naming any other `model` gets 404 `model_not_found` | `upstream:` must equal the served id. Two Colibri models means two ports and two provider blocks. |
-| Tool calls are parsed server-side per model family and returned as real `tool_use` blocks | `inline_tool_calls: false`. The text-salvage path written for qwen2.5-coder is not needed. |
-| `tool_choice` `auto`, `any`, `none`, `tool` are translated | `strip_tool_choice: false`, to probe. |
+| Tool calls are parsed server-side per model family. Qwen3-Coder usually omits the opening `<tool_call>` but keeps the closing one; Colibri recovers a call only when both are missing and no prose precedes it | The call arrives as text with `end_turn` and no tool runs. `inline_tool_calls: true` is **required**; since 2026-12-16 it also converts this tagged form (`NativeRelay.MatchFunctionTagCalls`). Worth reporting upstream. |
+| `tool_choice` `auto`, `any`, `none`, `tool` are translated | `strip_tool_choice: false`. `auto` verified live. |
 | `thinking.type` `enabled`, `disabled`, `adaptive` accepted. `adaptive` means the family default; families without a thinking mode (Qwen3-Coder) ignore it silently | A Colibri model never rejects Claude Code's `thinking: adaptive`. The gateway's own cap filter still requires the `thinking` tag, so a coder model without it needs `waive: [thinking]` like `ollama-coder`. A thinking-capable family (Qwen3.6) can carry the tag and needs no waiver. |
-| Thinking blocks come back with the fixed signature `colibri-local` | `synthesize_signatures` to probe. A history holding these blocks that fails over to another provider goes through the existing client-synthesized-thinking fix-up. |
+| Thinking blocks come back with the fixed signature `colibri-local` | Not exercised: Qwen3-Coder has no thinking mode. To probe with Qwen3.6. |
 | `max_tokens` is required, and is lowered to the server ceiling instead of rejected | The wire clamp of `max_output` is not needed for Colibri. The admission-side clamp (`min(max_tokens, max_output)` in the fit check) still is. |
-| A prompt over the engine context gets 400 `context_length_exceeded` | A 400 is terminal in the gateway: no failover. `context` in `models.yaml` must not exceed the server's `--ctx`, so the filter rejects the request before dispatch. `/health` reports `context_tokens` to an authorised caller. |
+| A prompt over the engine context: a streaming request gets HTTP 200 and an SSE `error` event (`invalid_request_error`) | The gateway sees a success, so there is no failover and no incident. `context` in `models.yaml` must not exceed the server's `--ctx`, so the filter rejects the request before dispatch (verified for `auto`). A forced route skips the filter and passes the error to the client. |
 | `top_k` gets 400 | Claude Code does not send it; other clients would hit a terminal error. To probe whether a strip flag is worth adding. |
-| `cache_control`, `metadata` | Not seen in the translation code; whether they are ignored or rejected is to probe. Keep `strip_cache_control` and `strip_metadata` on until then. |
+| `cache_control`, `metadata`, `context_management`, `output_config` | Ignored; verified live. No strip flag needed. |
 | Queue: one inference slot by default (`--kv-slots`), 8 waiting (`--max-queue`), 300 s wait (`--queue-timeout`); overflow and timeout answer 429 with `Retry-After: 1` | See concurrency below. |
 | `/health` answers 503 `engine_down` or `restarting` while the HTTP side is up | A stopped or reloading engine is a non-400 error: strike, failover in the pool. |
 | Loopback bind by default; a non-loopback bind is refused without `COLI_API_KEY`; with a key, `Authorization: Bearer` and `x-api-key` are both accepted | Default setup is `auth: none`. With a key, `key_env: COLI_API_KEY` works, since the anthropic leg sends a bearer. The key follows the existing rules: never logged, fingerprint only. |
 
 **Concurrency (differs from Ollama).** When Colibri's queue is full or a
-request waits past the timeout, it answers 429. The gateway already treats a
-non-400 upstream error as a strike and re-routes once with that provider
-excluded, so the overflow lands on the next pool member, usually a paid cloud
-coder. That is failure handling, not a third driver, and it needs no new
-code. It does mean a burst of parallel implementer subagents spends money and
-can quarantine the Colibri provider for `provider_quarantine_seconds`. The
-300 s default wait is also long: a subagent can sit in the queue for five
-minutes before failing over. Both are operator settings on the `coli serve`
-side (`--max-queue`, `--queue-timeout`); the guide in M5 must state
-recommended values once measured. See decision 9.
+request waits past the timeout, it answers 429 with `Retry-After: 1`. Verified
+live: the gateway benches that model for one second and re-routes the request
+to the next candidate, usually a paid cloud coder. That is failure handling,
+not a third driver, and it needs no new code. A burst of parallel
+implementer subagents therefore spends money. A queued request gets no bytes
+at all until it is admitted, so the 300 s default wait is five silent minutes;
+start the server with a lower `--queue-timeout` (60 was used here).
 
-**Latency.** The engine's first request after start prefills for a long time
-(the server source speaks of minutes on large models) and streams keepalive
-events meanwhile. The gateway's upstream client has no timeout, so the relay
-holds. Whether Claude Code keeps a subagent request open that long is to
-probe. Background haiku calls must not land on Colibri (variant A in section
-7 would send them there; use variant B).
+**Latency.** Once a request is admitted, Colibri streams a ping about every
+10 s during the prefill. The gateway relays pings and `message_start` live
+even while `inline_tool_calls` buffers the answer. Claude Code waited through
+92 s turns without trouble. Background haiku calls must not land on Colibri
+(variant A in section 7 would send them there; use variant B).
+
+**Sharing the GPU with Ollama.** Colibri's Vulkan tier takes about 5.3 of the
+6 GB. With it loaded, an `ollama-coder` request that failed over took about
+60 s instead of 2. On this machine run one local runtime at a time.
 
 **Lifecycle.** The gateway does not start, stop or install Colibri, exactly as
 with Ollama. `coli start`, `coli stop` and `coli status` are the operator's
@@ -400,19 +415,9 @@ planner pool as the last, free member. It is not recommended as a default:
 the planner is the role where quality and latency matter most. Nothing in the
 design prevents it; it is the operator's list.
 
-**To probe (M0c), with `coli serve` running the model:**
-
-1. Served model id, `--ctx` in effect, `/health` output.
-2. The captured Claude Code subagent request from 6.2, replayed through the
-   gateway on a forced route: correct `tool_use`, time to first token cold and
-   warm, tokens per second.
-3. The same with three or more tools, to decide between `tool-use:basic` and
-   `tool-use:reliable`.
-4. `cache_control`, `metadata`, `tool_choice` and a history with thinking
-   blocks: which provider flags can be switched off.
-5. Two parallel requests, then ten: queueing, 429, failover as described.
-6. Prompt just over the context: confirm the 400 and that the gateway filter
-   catches it first when `context` is set correctly.
+**Still to probe:** speed on an idle machine; three or more tools with nested
+schemas (before granting `tool-use:reliable`); thinking blocks and their
+signature with Qwen3.6.
 
 ## 7. Client wiring (Claude Code)
 
@@ -496,7 +501,7 @@ winner, so a pool can be checked with curl and no key.
 
 | # | Content | Exit condition |
 |---|---|---|
-| M0c | Colibri probe list in 6.6, no code. Commented sample entries in `providers.yaml` and `models.yaml` with the measured caps and context. | 6.6 "to probe" items answered; `colibri-*` forced route serves a real subagent request. |
+| M0c | Colibri probes of 6.6. | **Done 2026-12-16**, except the "still to probe" list in 6.6. |
 | M0 | Measurements, no code: implementer subagent prompt size and tool count; `ollama-coder` tool calls through `inline_tool_calls`; whether subagent requests carry `thinking`; which `model:` values Claude Code accepts. | Section 6 and 7 open points answered; go/no-go on local usage. |
 | M1 | `spec.md` edits (section 12). | Spec merged. |
 | M2 | Config schema, validation, `Router.Route` role path, exhaustion, tests. | `RouterTests` green; `dry_run` shows role decisions. |
@@ -535,17 +540,14 @@ winner, so a pool can be checked with curl and no key.
 8. **Feature name.** "Organized mode", "roles", or other; role id prefix
    `confluente-`.
 9. **Colibri overflow.** Accept that a full Colibri queue fails over to a paid
-   pool member through the existing strike path (recommended: no new code,
-   visible in incidents), or raise `--max-queue` and wait. A quarantine of the
-   whole provider after a burst may be too harsh; if M0c shows it, a 429 from
-   an `auth: none` provider could quarantine nothing and only fail over. That
-   would be a failure-handling change and goes through `spec.md` first.
+   pool member (recommended: no new code, visible in incidents), or raise
+   `--max-queue` and wait. Measured: the model is benched for one second only.
 10. **Local order.** With Ollama and Colibri both in a pool, both cost `$0`.
     The existing tie-break is warm cache first, then the larger context
     window (`Router.cs`), so a Colibri model with a large context wins over
     `ollama-coder` whenever both survive, even if it is much slower. Options:
-    accept it; list only one local model per role (recommended until M0c has
-    speed numbers); or let pool order break cost ties, which changes the
+    accept it; list only one local model per role (recommended: M0c measured
+    Colibri at roughly a fifth of Ollama's speed, and they compete for the GPU); or let pool order break cost ties, which changes the
     ranking rule and goes through `spec.md` §4.3 first.
 
 ## 14. Risks
@@ -557,7 +559,7 @@ winner, so a pool can be checked with curl and no key.
 | Background haiku calls land on a slow local model and delay the UI (variant A). | Variant B, or leave the haiku alias on `auto`. |
 | `waive: [thinking]` changes model behaviour unexpectedly. | Off by default, single allowed tag, wire test. |
 | Colibri is too slow for interactive subagents, or its long queue wait stalls the session. | M0c measures before it is listed in a sample pool; `--queue-timeout` lowered; forced route stays available. |
-| `context` in `models.yaml` drifts from the `--ctx` the server runs with, giving terminal 400s. | Documented in the guide; `/health` reports the real value. |
+| `context` in `models.yaml` drifts from the `--ctx` the server runs with, giving errors inside a 200 stream that nothing fails over. | Documented in the guide; `/health` reports the real value. |
 | Role ids collide with future real model ids. | `confluente-` prefix; startup validation. |
 | Users expect the gateway to judge difficulty. | Docs state that the client declares the role. |
 
