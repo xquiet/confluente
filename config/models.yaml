@@ -466,3 +466,19 @@
   prices:
     cost_in: 0.0
     cost_out: 0.0
+
+# Colibri — uncomment together with the `colibri` provider.
+# - id: colibri-coder
+#   provider: colibri
+#   upstream: qwen3-coder-30b-a3b-colibri   # must match GET /v1/models
+#   context: 32768                          # must not exceed coli serve --ctx
+#   # false: about 4-9 tok/s on a 6 GB RTX 3060, and its larger context would
+#   # beat ollama-coder on the $0 tie. Pin it from an agent file instead.
+#   auto_eligible: false
+#   # Live-probed 2026-12-16 as a Claude Code subagent with Write and Bash.
+#   # Five simple tools worked too; nested schemas are unverified, hence not
+#   # tool-use:reliable. No thinking mode.
+#   caps: [tool-use:basic]
+#   prices:
+#     cost_in: 0.0
+#     cost_out: 0.0

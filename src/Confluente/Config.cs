@@ -367,7 +367,9 @@ public sealed class ProviderDef
     /// <c>{"name": "None", "arguments": null}</c>. Conversion is conservative:
     /// it only fires when the request carried tools, the message is exactly
     /// one text block, and the emitted name resolves to one of those tools —
-    /// so an ordinary JSON answer is never rewritten.
+    /// so an ordinary JSON answer is never rewritten. Qwen3-Coder's tagged
+    /// form with a missing wrapper tag is converted under the same rules, see
+    /// <see cref="Confluente.Providers.NativeRelay.MatchFunctionTagCalls"/>.
     /// </remarks>
     public bool InlineToolCalls { get; set; }
 }

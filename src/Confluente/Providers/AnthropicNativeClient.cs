@@ -349,6 +349,124 @@ public static class NativeRelay
         catch (JsonException) { return null; }
     }
 
+    /// <summary>
+    /// Matches every inline tool-call form the gateway knows: JSON objects
+    /// (<see cref="MatchInlineToolCalls"/>), then Qwen's tagged form
+    /// (<see cref="MatchFunctionTagCalls"/>).
+    /// </summary>
+    /// <param name="text">The whole text block the model emitted.</param>
+    /// <param name="tools">Tools the client's request defined.</param>
+    /// <param name="rest">Prose around the calls, trimmed; empty when none.</param>
+    public static List<(string Name, string Args)>? MatchInline(
+        string text, IReadOnlyCollection<AnthropicTool> tools, out string rest) =>
+        MatchInlineToolCalls(text, tools.Select(t => t.Name), out rest) ??
+        MatchFunctionTagCalls(text, tools, out rest);
+
+    /// <summary>
+    /// Matches tool calls written in Qwen's tagged form,
+    /// <c>&lt;function=NAME&gt;&lt;parameter=KEY&gt;value&lt;/parameter&gt;&lt;/function&gt;</c>,
+    /// with either <c>tool_call</c> wrapper tag missing. Returns null when
+    /// the text does not end in such calls.
+    /// </summary>
+    /// <remarks>
+    /// Qwen3-Coder-30B (Q3 GGUF on colibri 2.4.0, live-probed 2026-12-16)
+    /// usually drops the OPENING <c>&lt;tool_call&gt;</c> and keeps the closing
+    /// one, sometimes after a sentence of prose. Colibri recovers a call only
+    /// when both tags are missing and there is no prose, so this shape came
+    /// back as text with <c>end_turn</c> and no tool ran.
+    /// <para>
+    /// Conservative, because a quoted example must not become an executed
+    /// call: the calls must start on their own line outside a code fence and
+    /// run to the end of the text, and each one must name a defined tool,
+    /// hold nothing but parameters, carry every required one and fit the
+    /// declared types. One bad call and the whole block stays text.
+    /// </para>
+    /// </remarks>
+    /// <param name="text">The whole text block the model emitted.</param>
+    /// <param name="tools">Tools the client's request defined.</param>
+    /// <param name="lead">Prose before the first call, trimmed; empty when none.</param>
+    public static List<(string Name, string Args)>? MatchFunctionTagCalls(
+        string text, IReadOnlyCollection<AnthropicTool> tools, out string lead)
+    {
+        lead = "";
+        var first = FunctionTagStart.Match(text);
+        if (!first.Success) return null;
+        var before = text[..first.Index];
+        if (before.Split("```").Length % 2 == 0) return null; // inside an open fence
+        var calls = new List<(string Name, string Args)>();
+        var pos = first.Index;
+        while (pos < text.Length)
+        {
+            var m = FunctionTagCall.Match(text, pos);
+            if (!m.Success) return null;
+            var name = m.Groups[1].Value.Trim();
+            if (tools.FirstOrDefault(t => t.Name == name) is not { } tool) return null;
+            if (ReadTaggedArgs(m.Groups[2].Value, tool.InputSchema) is not { } args) return null;
+            calls.Add((name, args));
+            pos += m.Length;
+        }
+        lead = before.Trim();
+        return calls;
+    }
+
+    private static readonly Regex FunctionTagStart = new(
+        @"^[ \t]*(?:<tool_call>\s*)?<function=", RegexOptions.Multiline | RegexOptions.Compiled);
+
+    private static readonly Regex FunctionTagCall = new(
+        @"\G\s*(?:<tool_call>\s*)?<function=([^>\n]+)>(.*?)</function>\s*(?:</tool_call>\s*)?",
+        RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex TaggedParameter = new(
+        @"<parameter=([^>\n]+)>\r?\n?(.*?)\r?\n?</parameter>", RegexOptions.Singleline | RegexOptions.Compiled);
+
+    // The tagged form carries no types: a value is text unless the tool's
+    // schema says otherwise, in which case it must parse as that type.
+    private static string? ReadTaggedArgs(string body, JsonElement schema)
+    {
+        if (TaggedParameter.Replace(body, "").Trim().Length > 0) return null;
+        JsonElement props = default;
+        var hasProps = schema.ValueKind == JsonValueKind.Object &&
+                       schema.TryGetProperty("properties", out props) && props.ValueKind == JsonValueKind.Object;
+        var args = new JsonObject();
+        foreach (Match m in TaggedParameter.Matches(body))
+        {
+            var key = m.Groups[1].Value.Trim();
+            var raw = m.Groups[2].Value;
+            if (args.ContainsKey(key)) return null;
+            string? type = null;
+            if (hasProps && props.TryGetProperty(key, out var prop) && prop.ValueKind == JsonValueKind.Object &&
+                prop.TryGetProperty("type", out var t) && t.ValueKind == JsonValueKind.String)
+                type = t.GetString();
+            if (type is not ("integer" or "number" or "boolean" or "array" or "object"))
+            {
+                args[key] = raw;
+                continue;
+            }
+            // Qwen's template renders Python literals for booleans
+            var json = type == "boolean" ? raw.Trim().ToLowerInvariant() : raw.Trim();
+            try
+            {
+                var value = JsonNode.Parse(json);
+                var fits = (type, value?.GetValueKind()) switch
+                {
+                    ("integer" or "number", JsonValueKind.Number) => true,
+                    ("boolean", JsonValueKind.True or JsonValueKind.False) => true,
+                    ("array", JsonValueKind.Array) => true,
+                    ("object", JsonValueKind.Object) => true,
+                    _ => false
+                };
+                if (!fits) return null;
+                args[key] = value;
+            }
+            catch (JsonException) { return null; }
+        }
+        if (schema.ValueKind == JsonValueKind.Object && schema.TryGetProperty("required", out var required) &&
+            required.ValueKind == JsonValueKind.Array)
+            foreach (var r in required.EnumerateArray())
+                if (r.ValueKind == JsonValueKind.String && !args.ContainsKey(r.GetString()!)) return null;
+        return args.ToJsonString();
+    }
+
     private static string? ResolveToolName(string emitted, IEnumerable<string> toolNames)
     {
         foreach (var t in toolNames)
@@ -382,10 +500,10 @@ public static class NativeRelay
     /// <summary>
     /// Rewrites a non-streaming Messages body whose only content block is
     /// inline tool-call text (one call or several, see
-    /// <see cref="MatchInlineToolCalls"/>) into proper <c>tool_use</c> blocks.
+    /// <see cref="MatchInline"/>) into proper <c>tool_use</c> blocks.
     /// </summary>
     /// <returns>The rewritten body, or null when no conversion applies.</returns>
-    public static string? ConvertInlineToolCall(string body, IEnumerable<string> toolNames)
+    public static string? ConvertInlineToolCall(string body, IReadOnlyCollection<AnthropicTool> tools)
     {
         try
         {
@@ -395,10 +513,10 @@ public static class NativeRelay
             if (content[0] is not JsonObject block || block["type"]?.GetValue<string>() != "text") return null;
             var text = block["text"]?.GetValue<string>()?.Trim();
             if (text == null) return null;
-            var calls = MatchInlineToolCalls(text, toolNames, out var rest);
+            var calls = MatchInline(text, tools, out var rest);
             if (calls == null) return null;
             content.Clear();
-            // Prose the model put after its calls stays, ahead of them: text
+            // Prose the model put around its calls stays, ahead of them: text
             // before tool_use is the order the Messages API itself produces.
             if (rest.Length > 0) content.Add(new JsonObject { ["type"] = "text", ["text"] = rest });
             foreach (var (name, args) in calls)
@@ -1032,6 +1150,10 @@ public sealed class AnthropicNativeClient
         // before the conversion decision, so events are collected and
         // replayed after EOF. Only active when the request carried tools —
         // a plain chat answer is never converted.
+        // message_start and ping are exempt: neither takes part in the
+        // conversion, and on a slow local engine they are all the client
+        // hears during a prefill that can last minutes (colibri pings about
+        // every 10 s). Holding them back looks like a dead connection.
         var inlineBuffered = _inlineToolCalls && req.Tools is { Count: > 0 };
         var buffered = inlineBuffered ? new List<(string Evt, string Data)>() : null;
 
@@ -1149,7 +1271,7 @@ public sealed class AnthropicNativeClient
             {
                 if (evt != null && data != null)
                 {
-                    if (buffered != null) buffered.Add((evt, data));
+                    if (buffered != null && evt is not ("message_start" or "ping")) buffered.Add((evt, data));
                     else await ProcessEvent(evt, data);
                 }
                 evt = null;
@@ -1173,7 +1295,7 @@ public sealed class AnthropicNativeClient
 
     /// <summary>
     /// Replaces a single-text-block message whose text is one or more inline
-    /// tool calls (see <see cref="NativeRelay.MatchInlineToolCalls"/>) with the equivalent
+    /// tool calls (see <see cref="NativeRelay.MatchInline"/>) with the equivalent
     /// <c>tool_use</c> event sequence. Returns the events unchanged when no
     /// conversion applies.
     /// </summary>
@@ -1215,7 +1337,7 @@ public sealed class AnthropicNativeClient
             }
         }
         if (hasToolUse || blocks.Count != 1 || !text.TryGetValue(blocks.Keys.First(), out var body)) return events;
-        var calls = NativeRelay.MatchInlineToolCalls(body.ToString().Trim(), tools.Select(t => t.Name), out var rest);
+        var calls = NativeRelay.MatchInline(body.ToString().Trim(), tools, out var rest);
         if (calls == null) return events;
         // message_start must stay FIRST: the Anthropic SDK's stream
         // accumulator rejects a content_block_start that arrives before it
@@ -1223,7 +1345,7 @@ public sealed class AnthropicNativeClient
         // as this did until 2026-11-22, produced exactly that order.
         var converted = events.Where(e => e.Evt == "message_start").ToList();
         var index = 0;
-        // Trailing prose stays as a text block ahead of the calls, as in
+        // Surrounding prose stays as a text block ahead of the calls, as in
         // NativeRelay.ConvertInlineToolCall.
         if (rest.Length > 0)
         {
@@ -1317,7 +1439,7 @@ public sealed class AnthropicNativeClient
         var json = _synthesizeSignatures ? NativeRelay.EnsureThinkingSignatures(r.Json) : r.Json;
         var stopReason = r.StopReason;
         if (_inlineToolCalls && req.Tools is { Count: > 0 } &&
-            NativeRelay.ConvertInlineToolCall(json, req.Tools.Select(t => t.Name)) is { } converted)
+            NativeRelay.ConvertInlineToolCall(json, req.Tools) is { } converted)
         {
             json = converted;
             stopReason = "tool_use";

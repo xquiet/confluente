@@ -914,7 +914,7 @@ public class NativeRelayTests
         var body = "{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"ollama-coder\"," +
                    "\"content\":[{\"type\":\"text\",\"text\":\"{\\\"name\\\": \\\"Bash run a shell command\\\", " +
                    "\\\"arguments\\\": {\\\"command\\\": \\\"ls\\\"}}\"}],\"stop_reason\":\"end_turn\"}";
-        var converted = NativeRelay.ConvertInlineToolCall(body, ["Bash"]);
+        var converted = NativeRelay.ConvertInlineToolCall(body, Named("Bash"));
         Assert.NotNull(converted);
         Assert.Contains("\"type\":\"tool_use\"", converted);
         Assert.Contains("\"name\":\"Bash\"", converted);
@@ -927,7 +927,7 @@ public class NativeRelayTests
     public void ConvertInlineToolCall_RealAnswer_LeftAlone()
     {
         var body = "{\"content\":[{\"type\":\"text\",\"text\":\"The files are a and b.\"}],\"stop_reason\":\"end_turn\"}";
-        Assert.Null(NativeRelay.ConvertInlineToolCall(body, ["Bash"]));
+        Assert.Null(NativeRelay.ConvertInlineToolCall(body, Named("Bash")));
     }
 
     [Fact]
@@ -935,7 +935,106 @@ public class NativeRelayTests
     {
         var body = "{\"content\":[{\"type\":\"tool_use\",\"id\":\"toolu_1\",\"name\":\"Bash\",\"input\":{}}]," +
                    "\"stop_reason\":\"tool_use\"}";
-        Assert.Null(NativeRelay.ConvertInlineToolCall(body, ["Bash"]));
+        Assert.Null(NativeRelay.ConvertInlineToolCall(body, Named("Bash")));
+    }
+
+    private static List<Confluente.Wire.AnthropicTool> Named(params string[] names) =>
+        names.Select(n => new Confluente.Wire.AnthropicTool { Name = n }).ToList();
+
+    private static List<Confluente.Wire.AnthropicTool> Typed() =>
+    [
+        new() { Name = "Write", InputSchema = Schema("""{"type":"object","properties":{"file_path":{"type":"string"},"content":{"type":"string"}},"required":["file_path","content"]}""") },
+        new() { Name = "Read", InputSchema = Schema("""{"type":"object","properties":{"file_path":{"type":"string"},"limit":{"type":"integer"},"all":{"type":"boolean"}},"required":["file_path"]}""") },
+    ];
+
+    private static System.Text.Json.JsonElement Schema(string json) =>
+        System.Text.Json.JsonDocument.Parse(json).RootElement.Clone();
+
+    // Qwen3-Coder-30B on colibri 2.4.0, recorded live 2026-12-16: the opening
+    // <tool_call> is missing, the closing one is not.
+    private const string TaggedWrite =
+        "<function=Write>\n<parameter=file_path>\n/tmp/x/hello.py\n</parameter>\n<parameter=content>\n" +
+        "def greet(name):\n    return f\"Hello, {name}!\"\n\n</parameter>\n</function>\n</tool_call>";
+
+    [Fact]
+    public void MatchFunctionTagCalls_MissingOpeningTagAfterProse_Converted()
+    {
+        var calls = NativeRelay.MatchInline("I'll create the file.\n\n" + TaggedWrite, Typed(), out var rest);
+        var call = Assert.Single(calls!);
+        Assert.Equal("Write", call.Name);
+        Assert.Equal("I'll create the file.", rest);
+        var args = Schema(call.Args);
+        Assert.Equal("/tmp/x/hello.py", args.GetProperty("file_path").GetString());
+        // one newline belongs to the tag; the file's own final newline stays
+        Assert.Equal("def greet(name):\n    return f\"Hello, {name}!\"\n", args.GetProperty("content").GetString());
+    }
+
+    [Fact]
+    public void MatchFunctionTagCalls_SeveralCalls_TypesFollowTheSchema()
+    {
+        var read = "<tool_call>\n<function=Read>\n<parameter=file_path>\n123\n</parameter>\n<parameter=limit>\n20\n</parameter>\n" +
+                   "<parameter=all>\nTrue\n</parameter>\n</function>\n</tool_call>";
+        var calls = NativeRelay.MatchInline(TaggedWrite + "\n" + read, Typed(), out var rest);
+        Assert.Equal(["Write", "Read"], calls!.Select(c => c.Name));
+        Assert.Equal("", rest);
+        Assert.Equal("""{"file_path":"123","limit":20,"all":true}""", calls![1].Args);
+    }
+
+    [Theory]
+    [InlineData("<function=Nope>\n<parameter=a>\n1\n</parameter>\n</function>")]                                  // unknown tool
+    [InlineData("<function=Write>\n<parameter=file_path>\n/x\n</parameter>\n</function>")]                        // required missing
+    [InlineData("<function=Read>\n<parameter=file_path>\n/x\n</parameter>\n<parameter=limit>\nmany\n</parameter>\n</function>")] // wrong type
+    [InlineData("<function=Read>\n<parameter=file_path>\n/x\n</parameter>\nand then\n</function>")]               // stray text
+    [InlineData("<function=Read>\n<parameter=file_path>\n/x")]                                                     // cut by max_tokens
+    [InlineData("<function=Read>\n<parameter=file_path>\n/x\n</parameter>\n</function>\nis how a call looks.")]   // quoted, prose after
+    [InlineData("Example:\n```\n<function=Read>\n<parameter=file_path>\n/x\n</parameter>\n</function>\n")]       // in a fence
+    [InlineData("Use <function=Read>\n<parameter=file_path>\n/x\n</parameter>\n</function>")]                      // mid-sentence
+    public void MatchFunctionTagCalls_AnythingDoubtful_StaysText(string text) =>
+        Assert.Null(NativeRelay.MatchInline(text, Typed(), out _));
+
+    [Fact]
+    public async Task StreamAsync_InlineBuffering_StillRelaysMessageStartAndPings()
+    {
+        // A prefill of minutes is bridged by pings alone; buffering them with
+        // the answer left the client with a silent connection.
+        var sse = "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m\",\"model\":\"x\"}}\n\n" +
+                  "event: ping\ndata: {\"type\":\"ping\"}\n\n" +
+                  "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n" +
+                  "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":" +
+                  JsonSerializer.Serialize(TaggedWrite) + "}}\n\n" +
+                  "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n" +
+                  "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":9}}\n\n" +
+                  "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n";
+        var client = new AnthropicNativeClient(new HttpClient(new SseHandler(sse)), "http://stub", "k", inlineToolCalls: true);
+        var req = ArtifactRequest();
+        req.Tools = Typed();
+        var seen = new List<string>();
+        await client.StreamAsync(req, "colibri-coder",
+            (evt, _) => { seen.Add(evt); return Task.CompletedTask; }, CancellationToken.None);
+        Assert.Equal(
+            ["message_start", "ping", "content_block_start", "content_block_delta", "content_block_stop",
+             "message_delta", "message_stop"], seen);
+    }
+
+    [Fact]
+    public void ConvertInlineStream_TaggedCallAfterProse_BecomesTextThenToolUse()
+    {
+        static string J(object o) => System.Text.Json.JsonSerializer.Serialize(o);
+        var events = new List<(string Evt, string Data)>
+        {
+            ("content_block_start", J(new { type = "content_block_start", index = 0, content_block = new { type = "text", text = "" } })),
+            ("content_block_delta", J(new { type = "content_block_delta", index = 0, delta = new { type = "text_delta", text = "On it.\n\n" + TaggedWrite } })),
+            ("content_block_stop", J(new { type = "content_block_stop", index = 0 })),
+            ("message_delta", J(new { type = "message_delta", delta = new { stop_reason = "end_turn" }, usage = new { output_tokens = 9 } })),
+            ("message_stop", J(new { type = "message_stop" })),
+        };
+        var converted = AnthropicNativeClient.ConvertInlineStream(events, Typed(), "colibri-coder");
+        Assert.Equal(
+            ["content_block_start", "content_block_delta", "content_block_stop",
+             "content_block_start", "content_block_delta", "content_block_stop",
+             "message_delta", "message_stop"], converted.Select(e => e.Evt));
+        Assert.Contains("\"name\":\"Write\"", converted[3].Data);
+        Assert.Contains("\"stop_reason\":\"tool_use\"", converted[6].Data);
     }
 
     // The three multi-call shapes below are qwen2.5-coder:7b output recorded
@@ -1008,7 +1107,7 @@ public class NativeRelayTests
                 new System.Text.Json.Nodes.JsonObject { ["type"] = "text", ["text"] = text }),
             ["stop_reason"] = "end_turn"
         }.ToJsonString();
-        var converted = NativeRelay.ConvertInlineToolCall(body, ["Write", "Bash"]);
+        var converted = NativeRelay.ConvertInlineToolCall(body, Named("Write", "Bash"));
         using var doc = System.Text.Json.JsonDocument.Parse(converted!);
         var content = doc.RootElement.GetProperty("content");
         Assert.Equal(3, content.GetArrayLength());
