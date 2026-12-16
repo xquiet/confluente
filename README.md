@@ -7,10 +7,14 @@
 
 Local gateway between **Claude Code** and a set of LLM APIs, switching on
 exactly two drivers: **API costs** and **model capabilities** — nothing else.
-Providers (phase 1): DeepSeek, Z.ai (GLM), Kimi, Qwen. Spec: [`spec.md`](spec.md).
+Providers: DeepSeek, Z.ai (GLM), Kimi, Qwen, Anthropic through your own Claude
+subscription, and local models served by Ollama or Colibri.
+Spec: [`spec.md`](spec.md).
 
 Claude Code does everything else (agent loop, tools, context management); the
-gateway only emulates the Anthropic Messages API and routes.
+gateway only emulates the Anthropic Messages API and routes. One session can
+also split its work between a strong model that plans and a local model that
+writes the code: see [Organized mode](#organized-mode).
 
 ## Requirements
 
@@ -128,21 +132,70 @@ goes through the gateway — a `ccdeepflash`/`ccdeeppro`/`ccqwenflash` left over
 in `~/.bashrc` from before it existed is shadowed by the sourced script, and
 can be deleted.
 
-**Local models (Ollama):** config-gated and off by default — `config/providers.yaml`
-and `config/models.yaml` ship an `ollama` provider block and a model entry
-commented out (`auto_eligible: false`, so a `$0`-priced model doesn't take
-over cost-ranked routing the moment it's registered); uncomment, `ollama
-pull` the model, restart the gateway. A local model is then registered,
-advertised in `/v1/models`, and reachable by pin (`ccollama`, `/model <id>`,
-or `force`) — and by `auto` too if you flip `auto_eligible` to `true`. This
-deployment runs two, both `auto_eligible: true`: `ollama-qwen3` (general
-instruct) and `ollama-coder` (`qwen2.5-coder:7b`, code-specialized — pulled
-specifically because a general instruct model wastes its token budget
-"thinking" instead of writing code). `context` in each entry is the
-*measured* running context (`ollama ps` while a session is live), not the
-model's architecture max — this box is CPU-only, and Ollama's runtime
-default falls well short of the max without a GPU. See
+**Local models (Ollama):** `config/models.yaml` registers two, both
+`auto_eligible: true`: `ollama-coder` (`qwen2.5-coder:7b`, code-specialized)
+and `ollama-qwen3` (`qwen3:8b`, general instruct). Their `upstream` tags are
+built locally with an 8192-token context, the size measured on a 6 GB GPU;
+create the same tags or put your own model there, then restart the gateway.
+Set `auto_eligible: false` to reach a model only by name (`ccollama`,
+`/model <id>`, `force`, or an agent file), so that its `$0` price never wins
+an `auto` request. See
 [Configuration](docs/reference/configuration.md#local-models-ollama).
+
+**Local models (Colibri):** [Colibri](https://github.com/JustVugg/colibri)
+runs larger Mixture-of-Experts models on CPU and GPU together. Its provider
+and model entries ship commented out. See
+[Configuration](docs/reference/configuration.md#local-models-colibri).
+
+## Organized mode
+
+A strong model plans, designs and reviews; a local model writes the code. The
+split is declared in the client: the main session runs on one model, and a
+Claude Code subagent names another. The gateway routes each request to the
+model it names and never judges how hard a prompt is.
+
+**1. Register a local coder**: `ollama-coder`, or `colibri-coder` (see above).
+
+**2. Add an implementer agent** to the project, in
+`.claude/agents/implementer.md`:
+
+```markdown
+---
+name: implementer
+description: Writes code from an explicit instruction. Use for every file edit.
+tools: Write, Bash
+model: ollama-coder
+---
+Implement exactly what the instruction asks. Do one step per turn.
+Do not plan or redesign. Report what you changed.
+```
+
+**3. Start the session on the planner**:
+
+```sh
+ccclaude --model claude-opus-5   # Claude subscription
+cckimi                           # or Kimi K3
+ccdeeppro                        # or DeepSeek Pro
+```
+
+Then ask it to plan the work and delegate the edits to `implementer`.
+
+What to expect:
+
+- **Keep the agent small.** Give it one or two tools and a short prompt. The
+  local models are verified only with simple tool schemas, and `ollama-coder`
+  has an 8192-token window.
+- **Failover can cost money.** If the local model is stopped or busy, the
+  gateway sends the request to the next capable model, which may be a paid
+  one. The ledger records it as `forced-failover`.
+- **Colibri is slow on small hardware.** On a 6 GB GPU it produced about 4–9
+  tokens per second, and a small plan-and-implement task took about five
+  minutes. Ollama is much faster there but runs a smaller model. Run one of
+  the two at a time.
+
+**Status:** the setup above works today. Role names (`confluente-plan`,
+`confluente-impl`), each backed by a pool of models, are a draft and not
+implemented yet: [`spec-organized-mode.md`](spec-organized-mode.md).
 
 ## Other coding agents
 
