@@ -2,8 +2,11 @@
 
 ## Requirements
 
+- **Linux, macOS or Windows.** Development and testing happen on Linux. The
+  shell scripts need Bash; on Windows use WSL, or start the gateway with
+  `dotnet run`.
 - **.NET 10 SDK.** `dotnet build` must work.
-- **Claude Code**, if you intend to use the gateway for its actual purpose.
+- **A coding agent**: Claude Code, or [another one](other-agents.md).
 - **API keys** for whichever providers you enable.
 
 ## Build from source
@@ -22,7 +25,9 @@ DOTNET_NUGET_SIGNATURE_VERIFICATION=false dotnet test
 
 ## Install from RPM
 
-The package installs the gateway to `/usr/lib/confluente`, a launcher at
+On RPM-based distributions, build the package from `confluente.spec` in the
+repository root (`packaging/README.md` has the steps) and install it with your
+package manager. The package installs the gateway to `/usr/lib/confluente`, a launcher at
 `/usr/bin/confluente`, configuration under `/etc/confluente/`, and a systemd
 **user** unit. It runs as your own user, because it reads key files from your
 home directory.
@@ -31,9 +36,6 @@ home directory.
 systemctl --user enable --now confluente
 systemctl --user status confluente
 ```
-
-To build the package yourself, see the `confluente.spec` in the repository
-root.
 
 ## Providing API keys
 
@@ -90,8 +92,8 @@ an error, not a reason to try the next.
 
 ## Build notes for source-built distro SDKs
 
-A source-built distro SDK needs two accommodations, both already applied in the
-repository:
+The SDKs that some Linux distributions build from source need two
+accommodations, both already applied in the repository:
 
 - `run.sh` sets `DOTNET_NUGET_SIGNATURE_VERIFICATION=false`. The SDK has no
   working CA trust store for NuGet package signatures. Package versions are

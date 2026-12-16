@@ -39,7 +39,7 @@ a session.
 its value:
 
 ```
-key_file '~/.secrets/glm_mga.key' empty
+key_file '~/.secrets/zai.key' empty
 ```
 
 **Passthrough tokens are fingerprinted.** A subscription OAuth bearer is

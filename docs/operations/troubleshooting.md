@@ -87,15 +87,15 @@ If a provider's page cannot be parsed, pin the price by hand in
 ## 529 naming a key file
 
 ```
-routed to 'glm-5.3' but no key for provider 'zai' (key_file '~/.secrets/glm_mga.key' empty)
+routed to 'glm-5.3' but no key for provider 'zai' (key_file '~/.secrets/zai.key' empty)
 ```
 
 Exactly what it says. The gateway never falls back silently — a configured key
 source that does not work is an error.
 
 ```sh
-ls -l ~/.secrets/glm_mga.key
-wc -c ~/.secrets/glm_mga.key    # 0 means empty
+ls -l ~/.secrets/zai.key
+wc -c ~/.secrets/zai.key    # 0 means empty
 ```
 
 ## "Classifier unavailable - blocking for safety"
@@ -168,7 +168,7 @@ truncated to 300 characters, which is normally enough to identify it.
 
 ## Build fails with a distribution SDK
 
-NuGet signature verification, or the apphost pack:
+With an SDK built from source by a Linux distribution, the usual causes are NuGet signature verification, or the apphost pack:
 
 ```sh
 export DOTNET_NUGET_SIGNATURE_VERIFICATION=false

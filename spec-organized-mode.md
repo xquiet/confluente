@@ -401,7 +401,7 @@ tools. Weights are not in the package; `coli setup` downloads them after
 asking. Confluente never calls `coli mcp`, whose install tool downloads
 without asking.
 
-**Packaging.** Until `colibri` is in the official repositories the Confluente
+**Packaging.** Until distributions package `colibri`, the Confluente
 RPM must not name it in `Requires` or `Recommends`. A later `Suggests:
 colibri` is harmless. The shipped `providers.yaml` and `models.yaml` carry
 Colibri entries commented out, like the Ollama ones.

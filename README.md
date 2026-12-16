@@ -20,11 +20,13 @@ writes the code: see [Organized mode](#organized-mode).
 
 ## Requirements
 
-- .NET 10 SDK (`dotnet build` must work)
+- Linux, macOS or Windows, with the .NET 10 SDK (`dotnet build` must work).
+  Development and testing happen on Linux. The shell scripts need Bash: on
+  Windows use WSL, or run the gateway with `dotnet` as shown below.
 - API keys — never in config files, never logged. Two sources:
 
   - `key_file:` — a text file holding the bare key, conventionally under
-    `~/.secrets/` (e.g. `~/.secrets/deepseekv4flash_mga_nightfall.key`).
+    `~/.secrets/` (e.g. `~/.secrets/deepseek.key`).
     Configurable per model in `models.yaml` or per provider in
     `providers.yaml`.
   - `key_env:` — environment variable fallback: `DEEPSEEK_API_KEY`,
@@ -41,6 +43,13 @@ writes the code: see [Organized mode](#organized-mode).
 mkdir -p ~/.secrets && openssl rand -hex 24 > ~/.secrets/confluente.key
 chmod 600 ~/.secrets/confluente.key     # path comes from token_file: in gateway.yaml
 ./run.sh
+```
+
+Without Bash, start it with `dotnet` and the absolute path of the config
+directory, for example in PowerShell:
+
+```powershell
+dotnet run --project src/Confluente -- "$PWD\config"
 ```
 
 ```sh
@@ -155,23 +164,24 @@ A strong model plans, designs and reviews; a local model writes the code. The
 split is declared in the client: the main session runs on one model, and a
 Claude Code subagent names another. The gateway routes each request to the
 model it names and never judges how hard a prompt is. The steps below are for
-Claude Code; another agent can do the same if it lets you set a model per
-subagent, but that is untested.
+Claude Code; for opencode there is a script at the end of step 3.
 
 **1. Register a local coder.** The gateway must know the local model: where it
 is served (a provider in `config/providers.yaml`) and what it can do (an entry
 in `config/models.yaml`). [`templates/local-coders/`](templates/local-coders/)
-has presets for both, tested on a laptop with 32 GB of RAM and a 6 GB GPU:
+has presets, tested on a laptop with 32 GB of RAM and a 6 GB GPU:
 
 | Preset | Model | Quantization | Context | Needs | Speed |
 |---|---|---|---|---|---|
+| `colibri-bonsai2-9b-ternary-q2-32k` | Ternary-Bonsai-2 9B | Q2_0 (ternary) | 32k | 2.4 GB of GPU memory | about 30 tok/s |
 | `ollama-qwen2.5-coder-7b-q4km-8k` | Qwen2.5-Coder 7B | Q4_K_M (4-bit) | 8k | 6 GB GPU | about 40 tok/s |
 | `colibri-qwen3-coder-30b-a3b-q3kxl-32k` | Qwen3-Coder 30B-A3B | UD-Q3_K_XL (3-bit) | 32k | 6 GB GPU, about 18 GB RAM | 6–18 tok/s |
 
-Take the Colibri preset to change existing code, and the Ollama one for new,
-small files: the 7B model often rewrites a file before reading it.
+Take a Colibri preset to change existing code: Bonsai is small and fast,
+Qwen3-Coder is larger and made for coding. Use the Ollama one for new, small
+files, because the 7B model often rewrites a file before reading it.
 
-With Colibri:
+With Colibri (for Bonsai, change the directory and use `--model bonsai-9b`):
 
 ```sh
 P=templates/local-coders/colibri-qwen3-coder-30b-a3b-q3kxl-32k
@@ -215,6 +225,23 @@ ccdeeppro                        # or DeepSeek Pro
 ```
 
 Then ask it to plan the work and delegate the edits to `implementer`.
+[`templates/organized-mode/`](templates/organized-mode/) has a ready pair with
+GLM-5.3-Flash (Z.ai API) as the planner and Qwen3-Coder on Colibri.
+
+**With opencode**, one script does all of this. It starts Colibri and the
+gateway if needed, stops what it started, and does not touch your opencode
+configuration:
+
+```sh
+tools/opencode-colibri.sh --coder bonsai-9b --register   # once
+tools/opencode-colibri.sh --coder bonsai-9b              # cloud planner, local coder
+tools/opencode-colibri.sh --coder bonsai-9b --local      # local only
+alias occolibri="$PWD/tools/opencode-colibri.sh"         # optional
+```
+
+Without `--coder` it uses Qwen3-Coder. It never downloads a model unless you
+add `--pull`, and keeps Colibri's own Hugging Face traffic switched off;
+`--check` shows where your Colibri comes from and whether it has that switch.
 
 What to expect:
 
@@ -411,7 +438,9 @@ sequences; router and price-store behavior are unit-tested.
 
 ## Build notes (source-built SDKs)
 
-`run.sh` sets `DOTNET_NUGET_SIGNATURE_VERIFICATION=false` (the SDK has no
+The .NET SDKs that some Linux distributions build from source need two
+settings, both already in place; they are harmless elsewhere.
+`run.sh` sets `DOTNET_NUGET_SIGNATURE_VERIFICATION=false` (such an SDK has no
 working CA trust store for NuGet signatures; versions are pinned, HTTPS
 integrity remains) and `<UseAppHost>false</UseAppHost>` in the csproj skips
 the apphost pack whose distro RID the SDK cannot resolve. See spec §9.6.

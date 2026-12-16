@@ -85,4 +85,5 @@ Zero errors is the gate.
 ## Submission
 
 The spec carries no `%changelog` section; add one if your distribution requires
-it.
+it. The `BuildRequires` and `Requires` names for .NET differ between
+distributions, so check them before building.
