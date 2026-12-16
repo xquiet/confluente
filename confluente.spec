@@ -252,7 +252,7 @@ chmod 0644 %{buildroot}%{_mandir}/man1/confluente-claude.1
 
 %files
 %license LICENSE
-%doc README.md NOTICE LICENSING.md CONTRIBUTING.md spec.md
+%doc README.md NOTICE LICENSING.md CONTRIBUTING.md spec.md spec-organized-mode.md
 %{_bindir}/confluente
 %{_bindir}/confluente-claude
 %dir %{_confluente_lib}
