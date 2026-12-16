@@ -19,16 +19,16 @@ as `confluente.spec`; the helper files it installs live here.
 The build has no network access, so the one NuGet dependency is vendored as a
 second source and restored from a local feed.
 
-The tarball is produced from a working checkout — there is no public release
-URL to download it from.
+The tarball is produced from a git checkout — there is no public release URL
+to download it from. `git archive` packs only committed files, so local
+settings, keys and build output in the working directory stay out of the
+package. Commit your changes first, or they will be missing from it.
 
 ```sh
 # 1. Source tarball
 V=0.4.0
-tar --exclude-vcs --exclude='*/bin' --exclude='*/obj' \
-    --exclude='./site' --exclude='./config/ledger' \
-    --transform="s,^\.,confluente-$V," \
-    -czf ~/rpmbuild/SOURCES/confluente-$V.tar.gz .
+git archive --prefix=confluente-$V/ \
+    -o ~/rpmbuild/SOURCES/confluente-$V.tar.gz HEAD
 
 # 2. Vendored dependency — from the local NuGet cache, or downloaded
 cp ~/.nuget/packages/yamldotnet/16.1.3/yamldotnet.16.1.3.nupkg ~/rpmbuild/SOURCES/
