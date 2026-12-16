@@ -1,0 +1,13 @@
+
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Preset colibri-bonsai2-9b-ternary-q2-32k: append to config/models.yaml.
+- id: colibri-bonsai2-9b-ternary-q2-32k
+  provider: colibri
+  upstream: ternary-bonsai-2-9b-colibri   # the id GET /v1/models reports
+  context: 32768                  # must not exceed CTX in serve.sh
+  auto_eligible: false            # used only when an agent names it
+  caps: [tool-use:basic]
+  prices:
+    cost_in: 0.0
+    cost_out: 0.0

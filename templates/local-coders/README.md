@@ -23,21 +23,27 @@ agent file. It reads `<runtime>-<model>-<size>-<quantization>-<context>`:
 ## Which one
 
 Measured on a laptop with a Core i7-1280P, 32 GB of RAM and an RTX 3060
-Laptop GPU with 6 GB, otherwise idle, on 2026-12-16:
+Laptop GPU with 6 GB, otherwise idle, on 2026-12-16. "Edit test" is reading a
+file, changing it and running a check, in separate steps.
 
-| | `ollama-qwen2.5-coder-7b-q4km-8k` | `colibri-qwen3-coder-30b-a3b-q3kxl-32k` |
-|---|---|---|
-| Download | 4.7 GB | 13.8 GB |
-| Memory in use | fits the 6 GB GPU | 5.3 GB GPU and about 18 GB RAM |
-| Generation speed | about 40 tokens/s | 6 to 18 tokens/s, slowest at the start |
-| Editing a file in steps (read, write, test) | skips ahead: in 3 of 4 runs it wrote the file before seeing its content | correct in 3 of 3 runs |
-| Best for | new, small files | changes to existing code |
+| Preset | Model | Download | Memory in use | Speed | Edit test |
+|---|---|---|---|---|---|
+| `colibri-bonsai2-9b-ternary-q2-32k` | Ternary-Bonsai-2 9B, about 2-bit | 2.6 GB | 2.4 GB GPU | about 30 tokens/s | 3 of 3 |
+| `colibri-qwen3-coder-30b-a3b-q3kxl-32k` | Qwen3-Coder 30B-A3B, 3-bit | 13.8 GB | 5.3 GB GPU, about 18 GB RAM | 6 to 18 tokens/s, slowest at the start | 3 of 3 |
+| `ollama-qwen2.5-coder-7b-q4km-8k` | Qwen2.5-Coder 7B, 4-bit | 4.7 GB | fits the 6 GB GPU | about 40 tokens/s | 1 of 4 in order; 3 of 4 wrote the file before seeing it |
 
-The editing runs were replayed through the gateway's API with canned tool
+Start with Bonsai: it is the smallest, and leaves room on the GPU. The edit
+test is simple, so it does not show which model writes better code on hard
+tasks; Qwen3-Coder is the larger model and made for coding. Use the Ollama
+preset for new, small files.
+
+The edit tests were replayed through the gateway's API with canned tool
 results, using these agent prompts. A full Claude Code session with exactly
-these agent files has not been run yet.
+these agent files has not been run yet. opencode with Bonsai has, through
+[`tools/opencode-colibri.sh`](../../tools/opencode-colibri.sh).
 
-Run one of the two at a time: both want the whole GPU.
+Run one preset at a time. Colibri serves one model per process, always on the
+same port here, and Ollama wants the GPU for itself.
 
 ## Install
 
@@ -72,7 +78,20 @@ sh $P/serve.sh                                 # leave it running
 `serve.sh` reads `MODEL_DIR`, `CTX`, `RAM_GB` and `PORT` from the environment.
 If you lower `CTX`, lower `context` in `models.yaml` too.
 
-### Then, for either one
+### `colibri-bonsai2-9b-ternary-q2-32k`
+
+As above, with another name and download:
+
+```sh
+CFG=../../config
+P=colibri-bonsai2-9b-ternary-q2-32k
+coli setup --model bonsai-9b --no-start
+cat $P/providers.yaml >> $CFG/providers.yaml   # skip if already done for Qwen3
+cat $P/models.yaml >> $CFG/models.yaml
+sh $P/serve.sh
+```
+
+### Then, for any of them
 
 Restart the gateway and copy the agent into the project you work on:
 

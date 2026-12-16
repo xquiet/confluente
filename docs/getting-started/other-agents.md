@@ -64,6 +64,27 @@ Notes:
 - To pin a model instead of routing, add it under `models` (for example
   `"deepseek-v4-flash": {}`) and select that entry.
 
+### opencode with a local coder (Colibri)
+
+In a source checkout, `tools/opencode-colibri.sh` runs opencode with the
+planner on the gateway's `auto` model and an `implementer` subagent on
+[Colibri](../reference/configuration.md#local-models-colibri):
+
+```sh
+tools/opencode-colibri.sh --register   # once: adds the preset to ./config
+tools/opencode-colibri.sh              # planner + local coder
+tools/opencode-colibri.sh --local      # everything on Colibri
+```
+
+- It passes its settings in `OPENCODE_CONFIG_CONTENT`. Your opencode files stay
+  as they are, and your permission rules still apply.
+- A missing model is downloaded only with `--pull` or
+  `CONFLUENTE_COLIBRI_PULL=1`. Otherwise `COLI_UI_HF_GEOMETRY=0` and
+  `HF_HUB_OFFLINE=1` are set; if your Colibri package uses another variable,
+  name it in `COLIBRI_HF_VAR`.
+- `--check` prints the installed Colibri, the model and what is running.
+- If opencode hangs at the start, add `--pure` to run it without its plugins.
+
 ## aider
 
 Tested with aider 0.86.2.

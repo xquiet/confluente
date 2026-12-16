@@ -161,7 +161,7 @@ deepseek:
 zai:
   api_base: https://api.z.ai/api/anthropic
   wire: anthropic
-  key_file: ~/.secrets/glm_mga.key
+  key_file: ~/.secrets/zai.key
 
 anthropic:
   api_base: https://api.anthropic.com
