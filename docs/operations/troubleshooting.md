@@ -24,17 +24,25 @@ Without it, Claude Code never calls `/v1/models`.
 
 ## 401 authentication_error
 
-The bearer does not match. In `static` or `both` mode it must equal `token:`
-in `gateway.yaml`:
+The gateway token is missing or does not match. The gateway reads it from
+`token_file:` in `gateway.yaml` (default `~/.secrets/confluente.key`), or from
+`token:` when no file is set.
+
+With a static token, the bearer must equal it:
 
 ```sh
-grep '^token:' config/gateway.yaml
-echo "$ANTHROPIC_AUTH_TOKEN"
+[ "$ANTHROPIC_AUTH_TOKEN" = "$(cat ~/.secrets/confluente.key)" ] && echo match
 ```
 
-In `subscription` mode only an OAuth bearer (`sk-ant-oat01-…`) is accepted —
-an API key (`sk-ant-api01-…`) is not one. Mint a token with
-`claude setup-token`.
+In a subscription session the bearer is the OAuth token, so the gateway token
+must arrive in `X-Confluente-Token`:
+
+```sh
+export ANTHROPIC_CUSTOM_HEADERS="X-Confluente-Token: $(cat ~/.secrets/confluente.key)"
+```
+
+The bearer itself must be an OAuth token (`sk-ant-oat01-…`); an API key
+(`sk-ant-api01-…`) is not one. Mint one with `claude setup-token`.
 
 ## 403 permission_error: "subscription passthrough is single-user"
 

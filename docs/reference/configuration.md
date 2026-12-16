@@ -19,7 +19,7 @@ the process working directory.
 
 ```yaml
 bind: http://127.0.0.1:8787
-token: local-only-token
+token_file: ~/.secrets/confluente.key
 default_model: auto
 ledger_dir: ledger
 dry_run: false
@@ -41,9 +41,19 @@ Listen address. Default `http://127.0.0.1:8787`.
     exposes them to anyone who can reach the port, behind nothing but a shared
     static token. See [Security](../operations/security.md).
 
+### `token_file`
+Path to a file holding the bare gateway token. `~` expands; a relative path
+resolves against the config directory. It wins over `token`. If the file cannot
+be read, the gateway refuses to start. Keep it at mode `600`.
+
 ### `token`
-Shared secret for `static` and `both` auth modes. Must match
-`ANTHROPIC_AUTH_TOKEN` in the client's environment.
+The gateway token inline, used when `token_file` is not set. Prefer
+`token_file`: `gateway.yaml` is tracked in git. The gateway refuses to start
+while the token is empty or still the `local-only-token` placeholder.
+
+Every auth mode requires this token. Clients send it as the bearer
+(`ANTHROPIC_AUTH_TOKEN`), or in `X-Confluente-Token` when the bearer is a
+subscription OAuth token.
 
 ### `default_model`
 Global pin used when no `.force` file exists. `auto` (default) runs the two

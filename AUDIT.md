@@ -1,6 +1,6 @@
 # Confluente — security & code audit
 
-Audit date: 2026-09-15 · Commit: `d7694ff` · Version: 0.4.0 · Scope: `src/Confluente/**` (4392 LOC), `config/**`
+Audit date: 2026-09-15 · Commit: `fe1bb8c` · Version: 0.4.0 · Scope: `src/Confluente/**` (4392 LOC), `config/**`
 
 Test baseline at time of audit: `dotnet test tests/Confluente.Tests` — **135 passed, 0 failed**. Every issue below is
 therefore invisible to the current suite.
@@ -123,7 +123,8 @@ substring before either.
 **Shipped.** All three `ex.Body` relay sites now emit a fixed `upstream {provider} returned {status}` to the client,
 and log the body to stderr through `SecretScrub.Scrub` (replaces every `sk-…` token with `sk-«redacted»`, covers the
 Anthropic OAuth/API-key/refresh-token prefixes and the OpenAI-style keys) then length-capped to 500. `SecretScrub` is
-unit-tested. The client sees status plus provider, never a byte of the upstream body.
+unit-tested. Later change: for a 400 only, the upstream's `error.message` (never the raw body) is appended after the
+same scrubbing, because Claude Code matches on its wording to recover.
 
 ### S6 — Shipped default token · Low-Medium · FIXED
 
@@ -602,6 +603,31 @@ the rate tiers.
 well-commented, covered by tests, and encode hard-won knowledge about four providers' regex validators — leave them
 alone. `PriceUpdater`'s scrapers are inherently brittle by nature, not by construction; they fail loudly and degrade
 correctly (**C8** aside). The wire DTO layer needs nothing.
+
+---
+
+## Open items
+
+Checked against the code on 2026-12-17. No security finding is open.
+
+| Item | State |
+|---|---|
+| C6–C11 | Open |
+| P4, P5, P6 | Open. P6 matters most: an upstream that accepts a connection and then goes silent hangs the request |
+| D5 | Partly addressed: cached input is priced for session affinity and in `cost_actual`; other candidates rank at the miss rate |
+| D6 | Open |
+
+Found in later reviews and still open, all low:
+
+- Tool-input repair (`repair_tool_input`) runs only on streaming responses.
+- That repair decodes any JSON-looking string when the schema also allows a container, so it can convert a string the
+  model meant as a string. It is best-effort and off by default.
+- It reads `type` on a property and on its direct `anyOf`/`oneOf`/`allOf` branches only. Deeper schemas are left alone.
+- The Z.ai price parser records `0` when only one of the input and output cells is unreadable, so "unknown" reads as
+  "free".
+- It maps page names to registry ids by lower-casing; a name that differs in another way keeps its old price.
+- A relative `token_file` resolves against the config directory in the gateway but against the current directory in the
+  shell wrappers. Use an absolute or `~` path.
 
 ---
 

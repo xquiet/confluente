@@ -11,7 +11,7 @@ carries it. What is accepted depends on `auth_mode`:
 
 | Mode | Accepts |
 |---|---|
-| `static` | The bearer equals `token:` in `gateway.yaml` |
+| `static` | The bearer equals the gateway token (`token_file:` or `token:` in `gateway.yaml`) |
 | `subscription` | The bearer is an OAuth token (`sk-ant-oat01-…`) for the passthrough leg, **and** the gateway token arrives in `X-Confluente-Token` (sent by Claude Code via `ANTHROPIC_CUSTOM_HEADERS`) |
 | `both` (default) | Either arrangement |
 

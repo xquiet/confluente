@@ -1,8 +1,9 @@
 # Plan — Gateway performance metrics and issue accounting
 
-**Status:** Draft plan v0.1 (2026-09-26)
+**Status:** O1 (incident log, request id) shipped. O2 is not implemented: there is no
+`GET /stats` endpoint and no `/metrics` endpoint. Plan v0.1, 2026-09-26.
 **Branch:** `master` (small, additive; no feature branch warranted)
-**Base:** ea40490 (`fix: silence framework info logs and show sub-cent request costs`)
+**Base:** 759d63d (`fix: silence framework info logs and show sub-cent request costs`)
 **Scope:** make the gateway's own behaviour measurable — throughput, latency,
 cost and failure counts — and record every operational issue durably, so a
 running instance can be judged without correlating a console log against
@@ -17,7 +18,7 @@ Closes the `/stats` half of spec.md §6 M2 ("Key vault + failover + ledger …
 ## 1. Goal
 
 Today the gateway records one ledger row per **served** request and prints one
-console line per request (commit 0efbc06). Two things are missing:
+console line per request (commit ef40c3d). Two things are missing:
 
 1. **Aggregate performance.** Latency, throughput, token and cost totals exist
    only as raw rows — every question ("is the p95 bad today?", "which provider
