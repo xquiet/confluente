@@ -835,8 +835,9 @@ public static class NativeRelay
 }
 
 /// <summary>
-/// Client headers picked off the incoming request and replayed upstream. Values are raw; defaults and
-/// the beta merge are applied when the client is constructed.
+/// Client headers picked off the incoming request and replayed upstream.
+/// Values are raw; defaults and the beta merge are applied when the client is
+/// constructed.
 /// </summary>
 /// <param name="XApp">The <c>x-app</c> header; defaults to <c>cli</c>.</param>
 /// <param name="Beta">The <c>anthropic-beta</c> header, before merging.</param>

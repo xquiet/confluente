@@ -61,11 +61,14 @@ a shell history file.
 
 ## Trust boundaries
 
+**The gateway token is required in every mode.** A subscription client sends it
+in `X-Confluente-Token`, because its `Authorization` header carries the OAuth
+bearer. An OAuth bearer alone gets a 401.
+
 **The gateway does not verify OAuth tokens.** It recognizes a subscription
-bearer by its `sk-ant-oat01-` prefix and forwards it; upstream Anthropic does
-the actual authentication, and a 401 maps back to the client. On a loopback
-bind this is exactly as strong as the static token, which is to say: it trusts
-the local user.
+bearer by its `sk-ant-oat01-` prefix, which is public and is used only to route
+the request. Upstream Anthropic does the actual verification, and a 401 maps
+back to the client.
 
 **Subscription bearers are loopback-only.** Whatever the bind, an OAuth bearer
 is forwarded only when the TCP peer is this machine; any other source gets a

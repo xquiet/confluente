@@ -1,6 +1,6 @@
 # Context handoff between models — audit and specification
 
-Status: **4.1-4.4 and 4.6 implemented** (affinity ships `off`); 4.5 and the rollout are open. Findings are verified against the code at `a8bd7cb` and
+Status: **4.1-4.4 and 4.6 implemented** (affinity ships `off`); 4.5 and the rollout are open. Findings are verified against the code at `f8054bd` and
 the ledger of 2026-10-12 (214 rows). 
 
 ## 1. Question
@@ -149,8 +149,7 @@ would have helped when a session bounces between two backups.
 `prompt_tokens_details.cached_tokens` / DeepSeek
 `prompt_cache_hit_tokens`), `session` (4.1 digest, 8 hex), and
 `switched_from` (previous model of the session, null if none). Derived
-metrics: voluntary vs forced switch
-rate, cold tokens re-prefilled, and `cost_actual` of switch requests minus the
+metrics: voluntary vs forced switch rate, cold tokens re-prefilled, and `cost_actual` of switch requests minus the
 counterfactual stay cost. `cost_actual` should price cache reads at
 `cache_hit_in` once measured, fixing today's overestimate.
 

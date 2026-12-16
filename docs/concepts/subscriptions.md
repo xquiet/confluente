@@ -74,10 +74,20 @@ so the request bills against your subscription instead of an API key.
 
 ## How the credential flows
 
-The gateway recognizes an OAuth bearer purely by its `sk-ant-oat01-` prefix. It
-verifies nothing against Anthropic — on a loopback bind the trust model is
-identical to the static token. An upstream 401 maps straight back to the
-client.
+The gateway recognizes an OAuth bearer by its `sk-ant-oat01-` prefix. The prefix
+is public, so it only tells the gateway where the request may go; it never
+authenticates the client. Every mode requires the gateway token. A subscription
+session's `Authorization` header already carries the OAuth bearer, so the gateway
+token travels in a second header, `X-Confluente-Token`. The wrappers set it; by
+hand:
+
+```sh
+export ANTHROPIC_CUSTOM_HEADERS="X-Confluente-Token: $(cat ~/.secrets/confluente.key)"
+unset ANTHROPIC_AUTH_TOKEN   # it would displace the OAuth bearer
+```
+
+The gateway does not check the OAuth bearer with Anthropic. If it is expired or
+invalid, the upstream 401 maps straight back to the client.
 
 A bearer is only accepted from a loopback connection (see the warning at the
 top of this page). On a non-loopback bind, remote clients can still use the
@@ -85,9 +95,9 @@ static token and the provider's API key; they cannot use a subscription.
 
 | `auth_mode` | Accepts |
 |---|---|
-| `static` | Only a bearer equal to `token:` in `gateway.yaml` |
-| `subscription` | Only an OAuth bearer |
-| `both` (default) | Either |
+| `static` | The gateway token as the bearer |
+| `subscription` | An OAuth bearer, plus the gateway token in `X-Confluente-Token` |
+| `both` (default) | Either arrangement |
 
 When the provider is `auth: passthrough`:
 
