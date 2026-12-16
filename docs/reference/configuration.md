@@ -264,6 +264,18 @@ prefixes it) — an ordinary JSON answer is never rewritten. Works on the
 streaming and the non-streaming path; `stop_reason` is forced to
 `tool_use`.
 
+It also converts Qwen's tagged form,
+`<function=NAME><parameter=KEY>value</parameter></function>`, when a
+`<tool_call>` wrapper tag is missing (Qwen3-Coder on Colibri, caught live
+2026-12-16). Prose before the calls is kept as text. Nothing is converted
+unless the calls start on their own line outside a code fence, run to the end
+of the answer, name defined tools, carry every required parameter and fit the
+declared types.
+
+The answer is buffered until it is complete; `message_start` and `ping` events
+are still relayed as they arrive, so a slow local model does not look like a
+dead connection.
+
 All four flags above are restored after serialization the same way
 `strip_thinking`/`backfill_thinking`/`sanitize_schema` are: the caller's
 request survives intact for a failover re-route to a provider with different
@@ -325,6 +337,30 @@ subset, not the real thing — `tool_choice`, `metadata` and `cache_control`
 are outside what Ollama's docs list as supported, and its thinking support is
 "basic". Flip a flag off once a live request proves the server tolerates that
 field.
+
+## Local models (Colibri)
+
+[Colibri](https://github.com/JustVugg/colibri) runs large Mixture-of-Experts
+models on CPU and GPU together and serves the Anthropic Messages API itself.
+Start it, then uncomment the `colibri` provider and the `colibri-coder` model:
+
+```sh
+COLI_VULKAN=1 coli serve --model ~/colibri-models/qwen3-coder-q3 \
+    --ctx 32768 --ram 12 --queue-timeout 60
+```
+
+- `upstream` must be the id that `curl localhost:8000/v1/models` reports; any
+  other name gets a 404.
+- `context` must not exceed `--ctx`. A streaming prompt that is too long comes
+  back as an error inside a successful stream, so the gateway cannot fail over.
+- One process serves one model and one request at a time. When its queue is
+  full it answers 429 and the gateway fails over to the next candidate, which
+  may be a paid one.
+- Without `COLI_VULKAN=1` the GPU stays unused and a short request can take
+  two minutes. With it, Colibri fills a 6 GB card; do not run Ollama beside it.
+
+To use it for a Claude Code subagent, set `model: colibri-coder` in the agent
+file and keep the tool list to one or two tools.
 
 ## models.yaml
 
