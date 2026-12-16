@@ -3,8 +3,8 @@
 
 site_name: Confluente
 site_description: >-
-  Local gateway between Claude Code and a set of LLM APIs, routing on exactly
-  two drivers: API cost and model capabilities.
+  Local gateway between Claude Code, opencode and other coding agents and a set
+  of LLM APIs, routing on exactly two drivers: API cost and model capabilities.
 site_author: Matteo Pasotti
 # Change this to your domain before the first publish; it is used for the
 # sitemap and canonical links.

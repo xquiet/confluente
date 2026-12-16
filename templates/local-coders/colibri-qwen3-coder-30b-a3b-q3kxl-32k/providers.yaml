@@ -1,0 +1,11 @@
+
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Colibri provider: append to config/providers.yaml, unless a `colibri:` block
+# is already active there.
+colibri:
+  api_base: http://127.0.0.1:8000   # must match PORT in serve.sh
+  wire: anthropic
+  auth: none
+  inline_tool_calls: true           # required: Qwen3-Coder often returns its
+                                    # tool calls as text

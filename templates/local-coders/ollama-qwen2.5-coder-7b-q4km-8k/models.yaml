@@ -1,0 +1,14 @@
+
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Preset ollama-qwen2.5-coder-7b-q4km-8k: append to config/models.yaml.
+# Uses the `ollama` provider, which config/providers.yaml already defines.
+- id: ollama-qwen2.5-coder-7b-q4km-8k
+  provider: ollama
+  upstream: qwen2.5-coder:7b-8k   # the tag created from the Modelfile
+  context: 8192                   # must match num_ctx in the Modelfile
+  auto_eligible: false            # used only when an agent names it
+  caps: [tool-use:basic]
+  prices:
+    cost_in: 0.0
+    cost_out: 0.0

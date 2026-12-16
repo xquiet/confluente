@@ -5,13 +5,15 @@
 
 # Confluente
 
-Local gateway between **Claude Code** and a set of LLM APIs, switching on
-exactly two drivers: **API costs** and **model capabilities** — nothing else.
+Local gateway between coding agents and a set of LLM APIs. It is built first
+for **Claude Code** and also works with **opencode**, **aider** and other agents
+that accept a custom Anthropic base URL
+([full list](#other-coding-agents)). It switches on exactly two drivers: **API costs** and **model capabilities** — nothing else.
 Providers: DeepSeek, Z.ai (GLM), Kimi, Qwen, Anthropic through your own Claude
 subscription, and local models served by Ollama or Colibri.
 Spec: [`spec.md`](spec.md).
 
-Claude Code does everything else (agent loop, tools, context management); the
+The agent does everything else (agent loop, tools, context management); the
 gateway only emulates the Anthropic Messages API and routes. One session can
 also split its work between a strong model that plans and a local model that
 writes the code: see [Organized mode](#organized-mode).
@@ -152,22 +154,56 @@ and model entries ship commented out. See
 A strong model plans, designs and reviews; a local model writes the code. The
 split is declared in the client: the main session runs on one model, and a
 Claude Code subagent names another. The gateway routes each request to the
-model it names and never judges how hard a prompt is.
+model it names and never judges how hard a prompt is. The steps below are for
+Claude Code; another agent can do the same if it lets you set a model per
+subagent, but that is untested.
 
-**1. Register a local coder**: `ollama-coder`, or `colibri-coder` (see above).
+**1. Register a local coder.** The gateway must know the local model: where it
+is served (a provider in `config/providers.yaml`) and what it can do (an entry
+in `config/models.yaml`). [`templates/local-coders/`](templates/local-coders/)
+has presets for both, tested on a laptop with 32 GB of RAM and a 6 GB GPU:
 
-**2. Add an implementer agent** to the project, in
-`.claude/agents/implementer.md`:
+| Preset | Model | Quantization | Context | Needs | Speed |
+|---|---|---|---|---|---|
+| `ollama-qwen2.5-coder-7b-q4km-8k` | Qwen2.5-Coder 7B | Q4_K_M (4-bit) | 8k | 6 GB GPU | about 40 tok/s |
+| `colibri-qwen3-coder-30b-a3b-q3kxl-32k` | Qwen3-Coder 30B-A3B | UD-Q3_K_XL (3-bit) | 32k | 6 GB GPU, about 18 GB RAM | 6–18 tok/s |
 
-```markdown
----
-name: implementer
-description: Writes code from an explicit instruction. Use for every file edit.
-tools: Write, Bash
-model: ollama-coder
----
-Implement exactly what the instruction asks. Do one step per turn.
-Do not plan or redesign. Report what you changed.
+Take the Colibri preset to change existing code, and the Ollama one for new,
+small files: the 7B model often rewrites a file before reading it.
+
+With Colibri:
+
+```sh
+P=templates/local-coders/colibri-qwen3-coder-30b-a3b-q3kxl-32k
+coli setup --model qwen3-coder-q3 --no-start   # once: downloads 13.8 GB
+cat $P/providers.yaml >> config/providers.yaml # once
+cat $P/models.yaml    >> config/models.yaml    # once
+sh $P/serve.sh                                 # leave it running
+```
+
+With Ollama (its provider is already in `config/providers.yaml`):
+
+```sh
+P=templates/local-coders/ollama-qwen2.5-coder-7b-q4km-8k
+ollama pull qwen2.5-coder:7b
+ollama create qwen2.5-coder:7b-8k -f $P/Modelfile   # adds the 8k window
+cat $P/models.yaml >> config/models.yaml            # once
+```
+
+Restart the gateway: the startup log and `/v1/models` now list the preset name
+as a model id. With the RPM, the config directory is `~/.config/confluente`
+and the templates are in `/usr/share/doc/confluente/templates`.
+
+`ollama-coder`, which ships registered, is the same Ollama model under a short
+name; it needs the same `ollama create` step. `colibri-coder`, commented out in
+`config/models.yaml`, is the same Colibri model.
+
+**2. Add the implementer agent** (a Claude Code subagent file) to the project you work on. Each preset has
+one that already names its model:
+
+```sh
+mkdir -p /path/to/project/.claude/agents
+cp $P/implementer.md /path/to/project/.claude/agents/
 ```
 
 **3. Start the session on the planner**:
@@ -182,16 +218,14 @@ Then ask it to plan the work and delegate the edits to `implementer`.
 
 What to expect:
 
-- **Keep the agent small.** Give it one or two tools and a short prompt. The
-  local models are verified only with simple tool schemas, and `ollama-coder`
-  has an 8192-token window.
+- **Keep the agent small.** Leave it at one or two tools and a short prompt.
+  The local models are verified only with simple tool schemas.
 - **Failover can cost money.** If the local model is stopped or busy, the
   gateway sends the request to the next capable model, which may be a paid
   one. The ledger records it as `forced-failover`.
-- **Colibri is slow on small hardware.** On a 6 GB GPU it produced about 4–9
-  tokens per second, and a small plan-and-implement task took about five
-  minutes. Ollama is much faster there but runs a smaller model. Run one of
-  the two at a time.
+- **Local is slow.** Before these presets, a small plan-and-implement task
+  with Colibri took about five minutes on a busy machine. Run Colibri or
+  Ollama, not both: each wants the whole GPU.
 
 **Status:** the setup above works today. Role names (`confluente-plan`,
 `confluente-impl`), each backed by a pool of models, are a draft and not

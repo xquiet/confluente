@@ -20,7 +20,7 @@
 Name:           confluente
 Version:        0.4.0
 Release:        1%{?dist}
-Summary:        Local gateway routing Claude Code across LLM APIs by cost and capability
+Summary:        Local gateway routing coding agents across LLM APIs by cost and capability
 # SPDX: AGPL-3.0-or-later. Spelled the legacy way because that is what this
 # distro's rpmlint license list accepts.
 License:        AGPLv3+
@@ -43,10 +43,12 @@ Requires:       dotnet-host
 # Managed IL: the assemblies are architecture-independent, but the runtime
 # dependency is not, so the package stays arch-specific.
 %description
-Confluente is a local gateway between Claude Code and a set of LLM APIs. It
+Confluente is a local gateway between coding agents and a set of LLM APIs. It
+is built first for Claude Code, and also works with opencode, aider and other
+agents that accept a custom Anthropic base URL. It
 emulates the Anthropic Messages API and routes each request on exactly two
 drivers: what the request costs at the rate in force right now, and which
-capabilities it structurally requires. Claude Code keeps doing everything
+capabilities it structurally requires. The agent keeps doing everything
 else — the agent loop, the tools, context management.
 
 Supported backends include DeepSeek, Z.ai (GLM), Kimi, Qwen, OpenRouter and
@@ -252,7 +254,7 @@ chmod 0644 %{buildroot}%{_mandir}/man1/confluente-claude.1
 
 %files
 %license LICENSE
-%doc README.md NOTICE LICENSING.md CONTRIBUTING.md spec.md spec-organized-mode.md
+%doc README.md NOTICE LICENSING.md CONTRIBUTING.md spec.md spec-organized-mode.md templates
 %{_bindir}/confluente
 %{_bindir}/confluente-claude
 %dir %{_confluente_lib}
