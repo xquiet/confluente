@@ -287,9 +287,9 @@ only rewrites the upstream's answer.
 A local Ollama server (>= 0.14; probed against 0.32) speaks a subset of the
 Anthropic Messages API at `/v1/messages`, so it takes the `anthropic` wire —
 no translation layer, same relay every cloud anthropic-wire provider uses.
-Nothing about it is active until both a provider block and a model entry are
-configured; `providers.yaml` and `models.yaml` ship the whole thing commented
-out.
+It needs a provider block and a model entry. `providers.yaml` ships the
+`ollama` provider; `templates/local-coders/` in the source tree has a ready
+model entry, the matching Modelfile and a Claude Code agent.
 
 ```yaml
 # providers.yaml
@@ -342,7 +342,9 @@ field.
 
 [Colibri](https://github.com/JustVugg/colibri) runs large Mixture-of-Experts
 models on CPU and GPU together and serves the Anthropic Messages API itself.
-Start it, then uncomment the `colibri` provider and the `colibri-coder` model:
+Start it, then uncomment the `colibri` provider and the `colibri-coder` model,
+or use the ready preset in `templates/local-coders/`, which has the provider,
+the model entry, a start script and a Claude Code agent:
 
 ```sh
 COLI_VULKAN=1 coli serve --model ~/colibri-models/qwen3-coder-q3 \

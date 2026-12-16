@@ -1,0 +1,8 @@
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Qwen2.5-Coder 7B, Q4_K_M, with an 8192-token window. Create the tag with:
+#   ollama pull qwen2.5-coder:7b
+#   ollama create qwen2.5-coder:7b-8k -f Modelfile
+FROM qwen2.5-coder:7b
+PARAMETER num_ctx 8192

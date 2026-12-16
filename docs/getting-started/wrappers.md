@@ -64,13 +64,12 @@ Adding one is a single line:
 ccglm47() { _ccgw glm-4.7 "$@"; }
 ```
 
-`ccollama`/`ccollamaqwen3` are no-ops until you register a local model:
-uncomment the `ollama` provider and a model entry in
-`config/providers.yaml`/`models.yaml` (they ship commented out — see
-[Local models (Ollama)](../reference/configuration.md#local-models-ollama)),
-then restart the gateway. Whether the model also appears under `ccgw`'s
+`ccollama`/`ccollamaqwen3` need Ollama running with the model tags that
+`config/models.yaml` names in `upstream` (see
+[Local models (Ollama)](../reference/configuration.md#local-models-ollama)). If
+you change an entry, restart the gateway. Whether the model also appears under `ccgw`'s
 `auto` routing depends on the entry's `auto_eligible` flag, not the wrapper —
-`false` (the shipped default) keeps a `$0`-priced model pin-only; `true`
+`false` keeps a `$0`-priced model pin-only; `true`
 lets it compete for `auto` too.
 
 Every provider is reached through the gateway this way — a `ccdeepflash`,

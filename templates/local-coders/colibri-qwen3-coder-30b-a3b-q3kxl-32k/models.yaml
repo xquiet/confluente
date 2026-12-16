@@ -1,0 +1,13 @@
+
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+# Preset colibri-qwen3-coder-30b-a3b-q3kxl-32k: append to config/models.yaml.
+- id: colibri-qwen3-coder-30b-a3b-q3kxl-32k
+  provider: colibri
+  upstream: qwen3-coder-30b-a3b-colibri   # the id GET /v1/models reports
+  context: 32768                  # must not exceed CTX in serve.sh
+  auto_eligible: false            # used only when an agent names it
+  caps: [tool-use:basic]
+  prices:
+    cost_in: 0.0
+    cost_out: 0.0

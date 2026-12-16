@@ -467,7 +467,8 @@
     cost_in: 0.0
     cost_out: 0.0
 
-# Colibri — uncomment together with the `colibri` provider.
+# Colibri — uncomment together with the `colibri` provider, or use the preset
+# in templates/local-coders/ instead (same model, descriptive id).
 # - id: colibri-coder
 #   provider: colibri
 #   upstream: qwen3-coder-30b-a3b-colibri   # must match GET /v1/models

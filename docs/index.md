@@ -5,8 +5,9 @@
 
 # Confluente
 
-Confluente is a local gateway that sits between **Claude Code** and a set of
-LLM APIs. It speaks the Anthropic Messages API to the client, and routes each
+Confluente is a local gateway that sits between a coding agent and a set of
+LLM APIs. It is built first for **Claude Code**, and
+[opencode, aider and others](getting-started/other-agents.md) work with it too. It speaks the Anthropic Messages API to the client, and routes each
 request to whichever backend can serve it — switching on exactly two drivers:
 
 <div class="grid cards" markdown>
@@ -28,7 +29,7 @@ request to whichever backend can serve it — switching on exactly two drivers:
 Nothing else influences the decision. No latency heuristics, no load balancing,
 no content inspection.
 
-Claude Code keeps doing everything it already does — the agent loop, the tools,
+The agent keeps doing everything it already does — the agent loop, the tools,
 context management. Confluente only emulates the Anthropic Messages API and
 decides where each request goes.
 
