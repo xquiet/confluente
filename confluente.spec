@@ -19,7 +19,7 @@
 
 Name:           confluente
 Version:        0.4.0
-Release:        1%{?dist}
+Release:        2%{?dist}
 Summary:        Local gateway routing coding agents across LLM APIs by cost and capability
 # SPDX: AGPL-3.0-or-later. Spelled the legacy way because some rpmlint license
 # lists accept only that.
