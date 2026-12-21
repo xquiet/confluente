@@ -72,6 +72,7 @@ nav:
       - Ledger format: reference/ledger.md
   - Operations:
       - Running: operations/running.md
+      - Dashboard: operations/dashboard.md
       - Logging: operations/logging.md
       - Troubleshooting: operations/troubleshooting.md
       - Security: operations/security.md

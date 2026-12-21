@@ -1,7 +1,7 @@
 # HTTP API
 
 The gateway emulates the subset of the Anthropic Messages API that Claude Code
-actually uses. Four endpoints.
+actually uses, plus one endpoint of its own (`GET /stats`). Five endpoints.
 
 ## Authentication
 
@@ -41,6 +41,102 @@ curl -s http://127.0.0.1:8787/healthz
 ```json
 {"status": "ok"}
 ```
+
+---
+
+## `GET /stats`
+
+An operational snapshot of this instance: what it has served, what it cost, and
+what went wrong. Not part of the Anthropic API — it is the gateway's own.
+
+**Authenticated exactly like `/v1/messages`**, deliberately not open like
+`/healthz`: these numbers are the instance's spend and a fingerprint of its
+configuration.
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8787/stats?days=7' | jq
+```
+
+| Query | Meaning |
+|---|---|
+| `days` | Replay window, in days. Defaults to `stats_window_days` (1). Clamped to `ledger_retention_days` — past that the files have been pruned, so a larger number would report a shorter window than it claims. |
+
+Two sources, kept apart in the response rather than merged:
+
+- **`process`** — in-memory counters since this process started. Free to read,
+  lost on restart, which `started_at` states plainly.
+- **everything else** — replayed from `requests.jsonl` and `incidents.jsonl`
+  over the window. Survives a restart.
+
+They are not summed: every row written since startup is in both, so adding
+them would double-count it.
+
+```json
+{
+  "version": "0.4.0",
+  "started_at": "2026-12-21T06:02:11.0000000Z",
+  "uptime_seconds": 8025,
+  "window": {"since": "2026-12-15T00:00:00.0000000Z", "days": 7},
+  "process": {"served": 412, "classifier": 96, "dry_run": 0,
+              "with_failover": 14, "incidents": 19,
+              "incident_write_failures": 0,
+              "input_tokens": 1284221, "output_tokens": 98443},
+  "requests": {"total": 412, "classifier": 96, "dry_run": 0,
+               "streaming": 305, "with_failover": 14},
+  "latency_ms": {"samples": 412, "p50": 1840, "p90": 6120,
+                 "p95": 9400, "p99": 23110, "max": 41002},
+  "tokens": {"input": 1284221, "output": 98443, "cache_read": 8812,
+             "cache_write": 2010, "input_estimated_rows": 37},
+  "cost_usd": {"actual": 0.4182, "estimated": 0.7731, "subscription_rows": 88},
+  "by_provider": [{"provider": "deepseek", "requests": 260, "with_failover": 3,
+                   "cost_usd": 0.2011, "input_tokens": 904221,
+                   "output_tokens": 68443, "latency_p50_ms": 1200,
+                   "latency_p95_ms": 7300, "last_seen": "…",
+                   "subscription_requests": 0}],
+  "by_model": [{"model": "deepseek-flash", "provider": "deepseek", "...": "…"}],
+  "by_hour": [{"hour": "2026-12-21T09:00:00.0000000Z", "requests": 41,
+               "incidents": 0, "cost_usd": 0.021,
+               "input_tokens": 90122, "output_tokens": 8431}],
+  "bucket_seconds": 3600,
+  "incident_summary": {"total": 19,
+    "by_kind": {"failover": 14, "upstream_error": 4, "model_quarantined": 1},
+    "by_provider": {"zai": 12, "kimi": 7}},
+  "recent": [{"type": "request", "...": "…"}],
+  "quarantine": {"providers": ["kimi"], "models": ["claude-opus-5"],
+                 "subscription_blocked": false},
+  "subscription": {"limit_per_5h": 0, "utilization_limit": 0.95,
+                   "used_per_model": {"claude-sonnet-5": 12}, "exhausted": []},
+  "gateway": {"bind": "http://127.0.0.1:8787", "default_model": "auto",
+              "pin": null, "dry_run": false, "affinity": true,
+              "subscription_mode": "auto", "max_failovers": 4,
+              "max_concurrent_requests": 8, "incidents_enabled": true},
+  "models": [{"id": "deepseek-flash", "provider": "deepseek", "wire": "anthropic",
+              "context": 1000000, "caps": ["tool-use:basic"], "quality": 10.0,
+              "subscription": false, "auto_eligible": true, "local": false}]
+}
+```
+
+Notes on reading it:
+
+- **`quarantine`, `subscription` and `models` are live process state.** Nothing
+  on disk can reconstruct them, which is the reason this endpoint exists at all
+  rather than leaving everything to `jq` over the ledger.
+- **`by_hour` is a continuous axis**, including buckets with no rows.
+  `bucket_seconds` widens with the window (1 hour → 6 hours → 1 day), so a
+  long window does not produce thousands of entries.
+- **`cost_usd.actual` is what to sum for real spend.** `estimated` prices the
+  `max_tokens` ceiling rather than what was generated, so it overstates.
+- **`subscription_requests` per provider** is read off the ledger's `billing`
+  field, not inferred from the provider name: the `anthropic` provider serves
+  both subscription and API-key traffic.
+- Latency percentiles are exact over the window's rows, and exclude dry runs
+  (which never call upstream).
+
+Read-only, no side effects. Reading one or two ledger files per call costs a
+few MB at worst, and the endpoint is operator-driven rather than per-request.
+
+[`confluente-dashboard`](../operations/dashboard.md) is a packaged web UI over
+this endpoint and the ledger files.
 
 ---
 
@@ -178,7 +274,7 @@ Tool calls arrive as `tool_use` blocks whose arguments stream in
 | Status | Type | Cause |
 |---|---|---|
 | 400 | `invalid_request_error` | Malformed body; the message names the offending field path, never its content |
-| 401 | `authentication_error` | Rejected credential |
+| 401 | `authentication_error` | Rejected credential (`/stats` included) |
 | 429 | `rate_limit_error` | Upstream rate limit that survived the failover retry |
 | 529 | `overloaded_error` | No usable model, missing key, or any other upstream failure |
 

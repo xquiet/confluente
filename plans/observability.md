@@ -1,7 +1,10 @@
 # Plan — Gateway performance metrics and issue accounting
 
-**Status:** O1 (incident log, request id) shipped. O2 is not implemented: there is no
-`GET /stats` endpoint and no `/metrics` endpoint. Plan v0.1, 2026-09-26.
+**Status:** O1 (incident log, request id) and O2 (`Metrics`, `GET /stats`) shipped.
+No `/metrics` endpoint, per decision §2.1. O3's docs are done; a web dashboard —
+listed as out of scope in §8 below — was subsequently built as a separate,
+separately packaged project (`src/Confluente.Dashboard`), which does not change
+the gateway's surface beyond `/stats`. Plan v0.1, 2026-09-26.
 **Branch:** `master` (small, additive; no feature branch warranted)
 **Base:** 759d63d (`fix: silence framework info logs and show sub-cent request costs`)
 **Scope:** make the gateway's own behaviour measurable — throughput, latency,
@@ -291,7 +294,11 @@ Mirroring the existing suites (`LedgerEntryTests`, `FailureTrackerTests`,
   already carries `auth_fp` and `jq` answers it.
 - Alerting or notification on incident thresholds.
 - Rewriting history: both files stay append-only.
-- A TUI/web dashboard.
+- ~~A TUI/web dashboard.~~ **Revisited 2026-12-21.** Built as
+  `src/Confluente.Dashboard`, a separate project in its own RPM subpackage on
+  its own port with its own token. The exclusion held for the *gateway
+  process*, which is what it was protecting: nothing was added there to serve
+  a UI, and `/stats` (already planned here) is the only surface it consumes.
 
 ## 9. Progress log
 
@@ -302,3 +309,6 @@ holds the running detail; this section keeps the one-line summary.
 |---|---|---|
 | 2026-09-26 | Plan drafted; surface + issue-log decisions taken with the user | done |
 | 2026-09-26 | O1 incident log shipped (Incidents.cs, rotation reuse, all 12 kinds wired, config key, 11 tests) | done |
+| 2026-12-21 | O2 shipped: `Metrics.cs` + `ReplayWindow`, `GET /stats` (authenticated), `stats_window_days`, `Ledger.OnAppend` observer, 16 tests | done |
+| 2026-12-21 | O3 docs shipped: `/stats` reference, "Is it healthy?" in running.md, configuration reference | done |
+| 2026-12-21 | Web dashboard built as a separate project/package (reverses §8's "no TUI/web dashboard" — the gateway process is unchanged) | done |

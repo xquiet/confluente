@@ -82,9 +82,47 @@ pkill -f Confluente       # stop it (or: systemctl --user stop confluente)
 curl -sf http://127.0.0.1:8787/healthz || echo "gateway down"
 ```
 
-Returns `{"status":"ok","version":"…"}`. It does not check upstream
-reachability — a healthy gateway with an expired API key still answers `ok`,
-and fails on the first real request with a 529 naming the key source.
+Returns `{"status":"ok"}`. Deliberately no version string: `/healthz` is the
+one open endpoint, and there is no reason to fingerprint the build to an
+unauthenticated caller.
+
+It does not check upstream reachability — a healthy gateway with an expired
+API key still answers `ok`, and fails on the first real request with a 529
+naming the key source.
+
+## Is it healthy?
+
+`/healthz` answers "is the process up". For what it has actually been doing,
+`GET /stats` is the one authenticated request that answers it:
+
+```sh
+curl -s -H "Authorization: Bearer $TOKEN" 'http://127.0.0.1:8787/stats?days=1' | jq '{
+  uptime: .uptime_seconds,
+  served: .requests.total,
+  failovers: .requests.with_failover,
+  p95_ms: .latency_ms.p95,
+  spend: .cost_usd.actual,
+  incidents: .incident_summary.by_kind,
+  benched: .quarantine
+}'
+```
+
+The three things worth looking at first:
+
+- **`quarantine`** non-empty — a provider or model is benched right now, so
+  traffic is routing somewhere more expensive than it should be.
+- **`incident_summary.by_kind`** — `credit_exhausted` or `no_key` means an
+  account needs attention; a large `failover` count means one provider is
+  unreliable and everything is paying for it.
+- **`cost_usd.actual` against `subscription_rows`** — a rising spend with a
+  falling subscription count usually means the subscription quota filter has
+  pushed traffic onto paid providers.
+
+Full field reference: [HTTP API](../reference/http-api.md#get-stats).
+
+For the same numbers in a browser, with history that survives a restart, the
+[dashboard](dashboard.md) is a packaged web UI over this endpoint and the
+ledger files.
 
 ## Keeping prices fresh
 

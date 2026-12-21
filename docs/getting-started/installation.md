@@ -37,6 +37,22 @@ systemctl --user enable --now confluente
 systemctl --user status confluente
 ```
 
+### The dashboard subpackage
+
+`confluente-dashboard` is optional and packaged separately. It is a read-only
+web view of what the gateway did, running as its own process on its own port;
+the gateway behaves identically whether or not it is installed.
+
+```sh
+# install the subpackage, then give it its own token
+openssl rand -hex 24 > ~/.secrets/confluente-dashboard.key
+chmod 600 ~/.secrets/confluente-dashboard.key
+systemctl --user enable --now confluente-dashboard
+```
+
+Then open <http://127.0.0.1:8788>. Setup and configuration:
+[Dashboard](../operations/dashboard.md).
+
 ## Providing API keys
 
 Keys never live in configuration files. There are two sources:
