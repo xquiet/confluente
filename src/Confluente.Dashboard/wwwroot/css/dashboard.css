@@ -1,0 +1,353 @@
+/*
+ * SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ *
+ * Chart tokens and the little chrome Bootstrap does not cover. Everything the
+ * charts draw with is a custom property defined here by role, so light and
+ * dark swap in one place and the SVG code never names a hex value.
+ *
+ * Palette values are the data-viz reference palette, slot order unchanged —
+ * that order is the colourblind-safety mechanism, not a cosmetic choice, so
+ * series are assigned from slot 1 upward and never cycled past slot 8.
+ */
+
+:root {
+  /* Light mode (the default stamp; the dark block below wins under
+     data-bs-theme="dark", which is what the shell ships with). */
+  --cf-surface: #ffffff;
+  --cf-plane: #f9f9f9;
+  --cf-ink: #191919;
+  --cf-ink-2: #666666;
+  --cf-grid: #e7e7e7;
+  --cf-axis: #c2c2c2;
+  --cf-ring: rgba(11, 11, 11, 0.10);
+
+  --cf-s1: #257de0;
+  --cf-s2: #f47230;
+  --cf-s3: #00b894;
+  --cf-s4: #f2a600;
+  --cf-s5: #ee7fac;
+  --cf-s6: #008a17;
+  --cf-s7: #6a4ce2;
+  --cf-s8: #ec4647;
+
+  /* Status tokens are fixed, never themed, and never reused as a series
+     colour. Each ships with an icon or word, never colour alone. */
+  --cf-good: #0aac23;
+  --cf-warning: #fbb315;
+  --cf-serious: #f18a59;
+  --cf-critical: #dc3c3d;
+
+  /* Sequential ramp, one hue light->dark, for magnitude only. */
+  --cf-seq-200: #9dc8f7;
+  --cf-seq-400: #338ced;
+  --cf-seq-600: #1757ac;
+}
+
+[data-bs-theme="dark"] {
+  /* Selected for the dark surface, not an automatic flip of the above. */
+  --cf-surface: #191919;
+  --cf-plane: #0b0b0b;
+  --cf-ink: #efefef;
+  --cf-ink-2: #9c9c9c;
+  --cf-grid: #303030;
+  --cf-axis: #474747;
+  --cf-ring: rgba(255, 255, 255, 0.10);
+
+  --cf-s1: #338ced;
+  --cf-s2: #e76624;
+  --cf-s3: #00a888;
+  --cf-s4: #d28e05;
+  --cf-s5: #e24d8b;
+  --cf-s6: #0aac23;
+  --cf-s7: #9887ef;
+  --cf-s8: #eb6263;
+
+  --cf-seq-200: #1b64be;
+  --cf-seq-400: #338ced;
+  --cf-seq-600: #9dc8f7;
+}
+
+body {
+  background: var(--cf-plane);
+  font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+/* ---- sign-in gate ---- */
+
+.gate {
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+}
+
+.gate-card {
+  width: min(22rem, 100%);
+  background: var(--cf-surface);
+  border: 1px solid var(--cf-ring);
+  border-radius: 0.5rem;
+  padding: 1.5rem;
+}
+
+.cf-hint {
+  font-size: 0.75rem;
+}
+
+/* ---- chrome ---- */
+
+.cf-navbar,
+.cf-strip {
+  background: var(--cf-surface);
+}
+
+.cf-card {
+  background: var(--cf-surface);
+  border: 1px solid var(--cf-ring);
+}
+
+.cf-sub {
+  font-size: 0.8125rem;
+}
+
+.cf-footer {
+  font-size: 0.75rem;
+}
+
+/* Liveness indicator. Colour is backed by the text beside it, never alone. */
+.cf-dot {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--cf-ink-2);
+  flex: 0 0 auto;
+}
+
+.cf-dot[data-state="up"] { background: var(--cf-good); }
+.cf-dot[data-state="down"] { background: var(--cf-critical); }
+.cf-dot[data-state="stale"] { background: var(--cf-warning); }
+
+.cf-badge-soft {
+  background: var(--cf-plane);
+  color: var(--cf-ink-2);
+  border: 1px solid var(--cf-ring);
+  font-weight: 500;
+}
+
+/* ---- stat tiles ---- */
+
+.cf-tile-label {
+  font-size: 0.75rem;
+  color: var(--cf-ink-2);
+  text-transform: uppercase;
+  letter-spacing: 0.03em;
+}
+
+.cf-tile-value {
+  font-size: 1.75rem;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--cf-ink);
+}
+
+.cf-tile-sub {
+  font-size: 0.75rem;
+  color: var(--cf-ink-2);
+}
+
+/* ---- charts ---- */
+
+.cf-chart { min-height: 240px; }
+.cf-chart-sm { min-height: 180px; }
+
+.cf-chart svg,
+.cf-chart-sm svg {
+  display: block;
+  width: 100%;
+  overflow: visible;
+}
+
+/* Gridlines and axes: hairline, solid, recessive. Never dashed. */
+.cf-grid-line { stroke: var(--cf-grid); stroke-width: 1; }
+.cf-axis-line { stroke: var(--cf-axis); stroke-width: 1; }
+
+/* Axis and label text wears text tokens, never a series colour. */
+.cf-axis-text {
+  fill: var(--cf-ink-2);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-label-text {
+  fill: var(--cf-ink);
+  font-size: 11px;
+}
+
+.cf-value-text {
+  fill: var(--cf-ink);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+/* Marks lift on hover so the pointer visibly lands. */
+.cf-mark { transition: opacity 120ms ease; }
+.cf-mark:hover,
+.cf-mark:focus-visible { opacity: 0.82; outline: none; }
+
+/* A 2px ring in the surface colour keeps dots legible where they overlap. */
+.cf-dot-mark {
+  stroke: var(--cf-surface);
+  stroke-width: 2;
+}
+
+/* Transparent hit areas, larger than the mark they serve. */
+.cf-hit { fill: transparent; cursor: default; }
+
+/* Redraw while data reloads holds the previous frame, dimmed — no skeleton,
+   no layout jump. */
+.cf-stale { opacity: 0.55; }
+
+/* ---- tooltip ---- */
+
+.cf-tooltip {
+  position: fixed;
+  z-index: 1080;
+  pointer-events: none;
+  background: var(--cf-surface);
+  color: var(--cf-ink);
+  border: 1px solid var(--cf-ring);
+  border-radius: 0.375rem;
+  padding: 0.5rem 0.625rem;
+  font-size: 0.75rem;
+  box-shadow: 0 0.5rem 1rem rgba(0, 0, 0, 0.18);
+  max-width: 20rem;
+}
+
+.cf-tooltip-title {
+  color: var(--cf-ink-2);
+  margin-bottom: 0.25rem;
+}
+
+.cf-tooltip-row {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+/* A short stroke keys the series in a tooltip — a filled box at this density
+   is data-weight ink doing a label's job. */
+.cf-tooltip-key {
+  width: 0.75rem;
+  height: 2px;
+  flex: 0 0 auto;
+  border-radius: 1px;
+}
+
+.cf-tooltip-value {
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.cf-tooltip-name { color: var(--cf-ink-2); }
+
+/* ---- legend ---- */
+
+.cf-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  font-size: 0.75rem;
+  color: var(--cf-ink-2);
+  margin-top: 0.5rem;
+}
+
+.cf-legend-item {
+  display: flex;
+  align-items: center;
+  gap: 0.375rem;
+}
+
+.cf-legend-swatch {
+  width: 0.625rem;
+  height: 0.625rem;
+  border-radius: 2px;
+  flex: 0 0 auto;
+}
+
+/* ---- tables ---- */
+
+.cf-data-table {
+  font-size: 0.8125rem;
+  --bs-table-bg: transparent;
+}
+
+.cf-data-table td,
+.cf-data-table th { border-color: var(--cf-grid); }
+
+.cf-data-table .text-end { font-variant-numeric: tabular-nums; }
+
+.cf-table-view { font-size: 0.8125rem; }
+
+.cf-tablelink {
+  font-size: 0.75rem;
+  text-decoration: none;
+}
+
+.cf-feed {
+  max-height: 26rem;
+  overflow-y: auto;
+}
+
+/* ---- registry chips ---- */
+
+.cf-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  padding: 0.25rem 0.5rem;
+  border: 1px solid var(--cf-ring);
+  border-radius: 1rem;
+  color: var(--cf-ink-2);
+  background: var(--cf-plane);
+}
+
+.cf-chip-swatch {
+  width: 0.5rem;
+  height: 0.5rem;
+  border-radius: 50%;
+  flex: 0 0 auto;
+}
+
+.cf-chip[data-benched="true"] {
+  border-color: var(--cf-critical);
+  color: var(--cf-ink);
+}
+
+/* ---- alerts ---- */
+
+.cf-alert {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.375rem;
+  font-size: 0.75rem;
+  padding: 0.1875rem 0.5rem;
+  border-radius: 0.25rem;
+  border: 1px solid;
+}
+
+.cf-alert[data-level="critical"] { border-color: var(--cf-critical); color: var(--cf-critical); }
+.cf-alert[data-level="warning"] { border-color: var(--cf-warning); color: var(--cf-ink); }
+.cf-alert[data-level="good"] { border-color: var(--cf-good); color: var(--cf-ink-2); }
+
+/* Texture channel for forced-colors and print: identity stops depending on
+   hue at all when the system takes the colours away. */
+@media (forced-colors: active) {
+  .cf-mark { forced-color-adjust: none; }
+  .cf-dot { border: 1px solid currentColor; }
+}
+
+@media print {
+  .cf-navbar, .cf-strip, .cf-tablelink, .cf-feed { display: none; }
+  .cf-card { border-color: #999; break-inside: avoid; }
+}

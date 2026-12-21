@@ -1,0 +1,248 @@
+<!DOCTYPE html>
+<!--
+  SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+  SPDX-License-Identifier: AGPL-3.0-or-later
+
+  Shell only. Every element below is static chrome; all data arrives through
+  js/app.js and is written with textContent, never innerHTML. There is no
+  inline script and no inline event handler anywhere in this file, which is
+  what lets the server send a CSP with no 'unsafe-inline'.
+-->
+<html lang="en" data-bs-theme="dark">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Confluente — gateway dashboard</title>
+  <link rel="stylesheet" href="vendor/bootstrap/css/bootstrap.min.css">
+  <link rel="stylesheet" href="css/dashboard.css">
+</head>
+<body data-palette="#338ced,#e76624,#00a888,#d28e05,#e24d8b,#0aac23,#9887ef,#eb6263">
+
+<!-- Sign-in gate. Shown until /api/session says the cookie is good. -->
+<div id="gate" class="gate">
+  <form id="gate-form" class="gate-card" autocomplete="off">
+    <h1 class="h5 mb-1">Confluente</h1>
+    <p class="text-secondary small mb-3">Gateway dashboard. Paste the dashboard token.</p>
+    <label for="gate-token" class="form-label small">Dashboard token</label>
+    <input type="password" class="form-control form-control-sm mb-2" id="gate-token"
+           autocomplete="off" spellcheck="false" required>
+    <div id="gate-error" class="small text-danger mb-2 d-none" role="alert"></div>
+    <button type="submit" class="btn btn-primary btn-sm w-100">Unlock</button>
+    <p class="text-secondary mt-3 mb-0 cf-hint">
+      The token is in <code>dashboard.yaml</code>, or the file its
+      <code>token_file</code> names.
+    </p>
+  </form>
+</div>
+
+<!-- Dashboard proper -->
+<div id="shell" class="d-none">
+
+  <nav class="navbar navbar-expand border-bottom cf-navbar">
+    <div class="container-fluid gap-3">
+      <span class="navbar-brand mb-0 d-flex align-items-center gap-2">
+        <span class="cf-dot" id="live-dot" aria-hidden="true"></span>
+        <span>Confluente</span>
+        <span class="badge cf-badge-soft" id="gateway-version">—</span>
+      </span>
+
+      <div class="ms-auto d-flex align-items-center gap-2 flex-wrap">
+        <!-- Filters: one row, above everything they scope. Date range first. -->
+        <div class="btn-group btn-group-sm" role="group" aria-label="Time range">
+          <button type="button" class="btn btn-outline-secondary" data-range="1">24h</button>
+          <button type="button" class="btn btn-outline-secondary active" data-range="7">7d</button>
+          <button type="button" class="btn btn-outline-secondary" data-range="30">30d</button>
+          <button type="button" class="btn btn-outline-secondary" data-range="90">90d</button>
+          <button type="button" class="btn btn-outline-secondary" data-range="400">All</button>
+        </div>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="theme-toggle"
+                aria-label="Toggle colour scheme">Light</button>
+        <button type="button" class="btn btn-sm btn-outline-secondary" id="sign-out">Sign out</button>
+      </div>
+    </div>
+  </nav>
+
+  <!-- Live status strip: the half of the picture the ledger cannot carry. -->
+  <div class="container-fluid py-2 border-bottom cf-strip">
+    <div class="d-flex flex-wrap align-items-center gap-3 small">
+      <span id="live-status" class="fw-semibold">Connecting…</span>
+      <span class="text-secondary" id="live-detail"></span>
+      <span class="ms-auto text-secondary" id="live-updated"></span>
+    </div>
+    <div id="alerts" class="d-flex flex-wrap gap-2 mt-2"></div>
+  </div>
+
+  <main class="container-fluid py-3">
+
+    <!-- Stat tiles. The headline numbers are figures, not charts. -->
+    <section class="row g-3 mb-3" id="tiles" aria-label="Summary">
+      <div class="col-6 col-lg-3">
+        <div class="card cf-card h-100"><div class="card-body">
+          <div class="cf-tile-label">Requests served</div>
+          <div class="cf-tile-value" id="tile-requests">—</div>
+          <div class="cf-tile-sub" id="tile-requests-sub"></div>
+        </div></div>
+      </div>
+      <div class="col-6 col-lg-3">
+        <div class="card cf-card h-100"><div class="card-body">
+          <div class="cf-tile-label">Spend (window)</div>
+          <div class="cf-tile-value" id="tile-cost">—</div>
+          <div class="cf-tile-sub" id="tile-cost-sub"></div>
+        </div></div>
+      </div>
+      <div class="col-6 col-lg-3">
+        <div class="card cf-card h-100"><div class="card-body">
+          <div class="cf-tile-label">Latency p95</div>
+          <div class="cf-tile-value" id="tile-latency">—</div>
+          <div class="cf-tile-sub" id="tile-latency-sub"></div>
+        </div></div>
+      </div>
+      <div class="col-6 col-lg-3">
+        <div class="card cf-card h-100"><div class="card-body">
+          <div class="cf-tile-label">Incidents</div>
+          <div class="cf-tile-value" id="tile-incidents">—</div>
+          <div class="cf-tile-sub" id="tile-incidents-sub"></div>
+        </div></div>
+      </div>
+    </section>
+
+    <div class="row g-3">
+
+      <!-- Where the work went. Ranked bars: identity, one hue per entity. -->
+      <div class="col-12 col-xl-7">
+        <div class="card cf-card h-100"><div class="card-body">
+          <div class="d-flex align-items-baseline gap-2 mb-1">
+            <h2 class="h6 mb-0">Where requests went</h2>
+            <span class="text-secondary cf-sub">by provider</span>
+            <button type="button" class="btn btn-link btn-sm ms-auto p-0 cf-tablelink"
+                    data-table="provider">Table</button>
+          </div>
+          <div id="chart-provider" class="cf-chart"></div>
+          <div id="table-provider" class="cf-table-view d-none"></div>
+        </div></div>
+      </div>
+
+      <!-- Billing split: subscription vs paid vs local. Part-to-whole. -->
+      <div class="col-12 col-xl-5">
+        <div class="card cf-card h-100"><div class="card-body">
+          <div class="d-flex align-items-baseline gap-2 mb-1">
+            <h2 class="h6 mb-0">How it was billed</h2>
+            <span class="text-secondary cf-sub">share of requests</span>
+            <button type="button" class="btn btn-link btn-sm ms-auto p-0 cf-tablelink"
+                    data-table="billing">Table</button>
+          </div>
+          <div id="chart-billing" class="cf-chart-sm"></div>
+          <div id="table-billing" class="cf-table-view d-none"></div>
+        </div></div>
+      </div>
+
+      <!-- Activity over time. One axis, requests only; cost is its own panel. -->
+      <div class="col-12">
+        <div class="card cf-card"><div class="card-body">
+          <div class="d-flex align-items-baseline gap-2 mb-1">
+            <h2 class="h6 mb-0">Activity</h2>
+            <span class="text-secondary cf-sub" id="activity-sub">requests per hour</span>
+            <div class="btn-group btn-group-sm ms-auto" role="group" aria-label="Activity measure">
+              <button type="button" class="btn btn-outline-secondary active" data-measure="requests">Requests</button>
+              <button type="button" class="btn btn-outline-secondary" data-measure="cost">Cost</button>
+              <button type="button" class="btn btn-outline-secondary" data-measure="tokens">Tokens</button>
+            </div>
+            <button type="button" class="btn btn-link btn-sm p-0 ms-2 cf-tablelink"
+                    data-table="activity">Table</button>
+          </div>
+          <div id="chart-activity" class="cf-chart"></div>
+          <div id="table-activity" class="cf-table-view d-none"></div>
+        </div></div>
+      </div>
+
+      <!-- Per-model detail. A table is the right form: many rows, many measures. -->
+      <div class="col-12 col-xl-7">
+        <div class="card cf-card h-100"><div class="card-body">
+          <div class="d-flex align-items-baseline gap-2 mb-2">
+            <h2 class="h6 mb-0">Models</h2>
+            <span class="text-secondary cf-sub">served in this window</span>
+          </div>
+          <div class="table-responsive">
+            <table class="table table-sm align-middle cf-data-table">
+              <caption class="visually-hidden">Per-model request counts, cost and latency</caption>
+              <thead><tr>
+                <th scope="col">Model</th>
+                <th scope="col">Provider</th>
+                <th scope="col" class="text-end">Requests</th>
+                <th scope="col" class="text-end">Cost</th>
+                <th scope="col" class="text-end">p50</th>
+                <th scope="col" class="text-end">p95</th>
+                <th scope="col">State</th>
+              </tr></thead>
+              <tbody id="model-rows"></tbody>
+            </table>
+          </div>
+        </div></div>
+      </div>
+
+      <!-- Incidents by kind. Ranked bars, status-coloured by severity. -->
+      <div class="col-12 col-xl-5">
+        <div class="card cf-card h-100"><div class="card-body">
+          <div class="d-flex align-items-baseline gap-2 mb-1">
+            <h2 class="h6 mb-0">What went wrong</h2>
+            <span class="text-secondary cf-sub">incidents by kind</span>
+            <button type="button" class="btn btn-link btn-sm ms-auto p-0 cf-tablelink"
+                    data-table="incidents">Table</button>
+          </div>
+          <div id="chart-incidents" class="cf-chart"></div>
+          <div id="table-incidents" class="cf-table-view d-none"></div>
+        </div></div>
+      </div>
+
+      <!-- The live tail: requests and incidents interleaved, newest first. -->
+      <div class="col-12">
+        <div class="card cf-card"><div class="card-body">
+          <div class="d-flex align-items-baseline gap-2 mb-2">
+            <h2 class="h6 mb-0">Recent activity</h2>
+            <span class="text-secondary cf-sub">newest first</span>
+            <div class="form-check form-switch ms-auto mb-0">
+              <input class="form-check-input" type="checkbox" id="filter-incidents">
+              <label class="form-check-label small" for="filter-incidents">Incidents only</label>
+            </div>
+          </div>
+          <div class="table-responsive cf-feed">
+            <table class="table table-sm align-middle cf-data-table">
+              <caption class="visually-hidden">Recent requests and incidents</caption>
+              <thead><tr>
+                <th scope="col">Time</th>
+                <th scope="col">Event</th>
+                <th scope="col">Model</th>
+                <th scope="col">Provider</th>
+                <th scope="col">Detail</th>
+                <th scope="col" class="text-end">Tokens</th>
+                <th scope="col" class="text-end">Cost</th>
+                <th scope="col" class="text-end">Latency</th>
+              </tr></thead>
+              <tbody id="feed-rows"></tbody>
+            </table>
+          </div>
+        </div></div>
+      </div>
+
+      <!-- Registry: what the router is allowed to choose from. -->
+      <div class="col-12">
+        <div class="card cf-card"><div class="card-body">
+          <div class="d-flex align-items-baseline gap-2 mb-2">
+            <h2 class="h6 mb-0">Registry</h2>
+            <span class="text-secondary cf-sub">models the router can choose</span>
+          </div>
+          <div id="registry" class="d-flex flex-wrap gap-2"></div>
+        </div></div>
+      </div>
+
+    </div>
+  </main>
+
+  <footer class="container-fluid py-3 text-secondary cf-footer">
+    <span id="footer-text">—</span>
+  </footer>
+</div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>

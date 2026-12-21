@@ -1,0 +1,29 @@
+{
+  "_comment": [
+    "Provenance for the vendored web assets, read by tools/sbom.sh.",
+    "The dashboard ships Bootstrap rather than loading it from a CDN: the page",
+    "runs under a CSP with no 'unsafe-inline' and is installed from an RPM, so",
+    "every byte it executes has to be one this package carries and can state.",
+    "Update this file in the same commit that replaces the files, and re-run",
+    "tools/sbom.sh --check."
+  ],
+  "components": [
+    {
+      "name": "bootstrap",
+      "version": "5.3.9",
+      "type": "library",
+      "purl": "pkg:npm/bootstrap@5.3.9",
+      "license": "MIT",
+      "supplier": "The Bootstrap Authors",
+      "website": "https://getbootstrap.com/",
+      "source": "https://github.com/twbs/bootstrap/releases/download/v5.3.9/bootstrap-5.3.9-dist.zip",
+      "archive_sha256": "13f7bb777406d87cfd4f34cf285aa586db085db526e1669594d0954c4b119259",
+      "retrieved": "2026-12-21",
+      "files": [
+        "css/bootstrap.min.css",
+        "js/bootstrap.bundle.min.js"
+      ],
+      "notes": "Unmodified files from the upstream dist archive. Only these two of the archive's files are shipped; the source maps and the partial builds are not."
+    }
+  ]
+}
