@@ -26,7 +26,15 @@ NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=%h/.config/confluente
+# systemd creates the config directory before it sets up the mount
+# namespace. Without this, ReadWritePaths= names a path that does not exist
+# on a fresh install and the unit fails with 226/NAMESPACE before the
+# launcher can seed it (seen live on 0.4.0, 2026-12-21). %E is
+# $XDG_CONFIG_HOME, the same root the launcher uses. ConfigurationDirectory=
+# alone stays read-only under ProtectHome=, hence ReadWritePaths= as well.
+ConfigurationDirectory=confluente
+ConfigurationDirectoryMode=0700
+ReadWritePaths=%E/confluente
 ProtectKernelTunables=true
 ProtectKernelModules=true
 ProtectControlGroups=true
