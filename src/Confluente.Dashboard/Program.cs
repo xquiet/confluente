@@ -34,17 +34,30 @@ catch (Exception ex) when (ex is FileNotFoundException or InvalidDataException)
 }
 
 // Same rule as the gateway's token, for the same reason: every local process
-// can reach a loopback port, so an empty token is no boundary at all. The
-// dashboard serves the full spend history, so it refuses to start without one.
-if (cfg.Token.Length == 0)
+// can reach a loopback port, so a weak token is no boundary at all. The
+// dashboard serves the full spend history, so it refuses to start without a
+// real one. A length floor as well as the empty check: sign-in is an
+// unthrottled yes/no oracle, so a hand-typed `token: abc` is guessable in
+// milliseconds. MinTokenLength is well under the documented 48-hex mint.
+const int MinTokenLength = 16;
+if (cfg.Token.Length < MinTokenLength)
 {
+    var why = cfg.Token.Length == 0
+        ? "no token configured"
+        : $"the configured token is too short ({cfg.Token.Length} chars; {MinTokenLength} minimum)";
     Console.Error.WriteLine(
-        $"[confluente-dashboard] refusing to start: no token configured in {Path.Combine(configDir, "dashboard.yaml")}. " +
+        $"[confluente-dashboard] refusing to start: {why} in {Path.Combine(configDir, "dashboard.yaml")}. " +
         "Mint one: openssl rand -hex 24 > ~/.secrets/confluente-dashboard.key && chmod 600 ~/.secrets/confluente-dashboard.key " +
         "then set token_file to that path.");
     Environment.ExitCode = 1;
     return;
 }
+
+// Warn on a secret readable by anyone but its owner, as the gateway does for
+// its own key files. A file written by hand under the default umask is
+// group/other readable, and the token is the whole auth boundary here.
+WarnLooseSecret(cfg.TokenFile, configDir);
+WarnLooseSecret(cfg.GatewayTokenFile, configDir);
 
 // ledger_dir is a gateway setting; relative values resolve against the config
 // dir, not this process's CWD — the same rule the gateway applies, so both
@@ -143,6 +156,11 @@ if (Directory.Exists(webRoot))
 
 // ---- auth ----
 
+// Bumped by every sign-out. Open SSE streams compare against the value they
+// opened with and stop when it moves, which is the only way a connection whose
+// headers are already on the wire can learn that the session ended.
+var sessionEpoch = 0;
+
 app.MapGet("/healthz", () => Results.Ok(new { status = "ok" }));
 
 // Sign-in: the browser posts the token once and gets the cookie. Separate from
@@ -172,6 +190,9 @@ app.MapPost("/api/session", async (HttpContext ctx) =>
 app.MapDelete("/api/session", (HttpContext ctx) =>
 {
     DashboardAuth.ClearCookie(ctx);
+    // Ends every open stream, not just this caller's: there is one session
+    // here (one token, one user), so signing out means all of them.
+    Interlocked.Increment(ref sessionEpoch);
     return Results.Ok(new { ok = true });
 });
 
@@ -189,8 +210,17 @@ bool Denied(HttpContext ctx)
     return true;
 }
 
+// Upper bound on a requested window. Clamped to ledger_retention_days the way
+// the gateway's /stats is: past it the files have been pruned, so a larger
+// number reports a shorter window than it claims — and it bounds how many
+// distinct windows a caller can ask the report store to hold.
+var maxWindowDays = gatewayCfg.Gateway.LedgerRetentionDays > 0
+    ? gatewayCfg.Gateway.LedgerRetentionDays
+    : 3650;
+
 int WindowDays(HttpContext ctx) =>
-    int.TryParse(ctx.Request.Query["days"], out var d) && d > 0 ? Math.Min(d, 3650) : cfg.WindowDays;
+    int.TryParse(ctx.Request.Query["days"], out var d) && d > 0
+        ? Math.Min(d, maxWindowDays) : Math.Min(cfg.WindowDays, maxWindowDays);
 
 // The whole view in one response: history from the files, live state from the
 // gateway poll. One request rather than six, so every panel on the page is
@@ -225,6 +255,7 @@ app.MapGet("/api/stream", async (HttpContext ctx) =>
         return;
     }
     var days = WindowDays(ctx);
+    var openedAtEpoch = Volatile.Read(ref sessionEpoch);
     ctx.Response.ContentType = "text/event-stream";
     ctx.Response.Headers.CacheControl = "no-cache";
     // Proxies that buffer would defeat the point; this is the conventional
@@ -240,6 +271,15 @@ app.MapGet("/api/stream", async (HttpContext ctx) =>
         while (!ct.IsCancellationRequested)
         {
             await Task.Delay(period, ct);
+            // Stop when a sign-out happened after this stream opened.
+            // Re-running IsAuthenticated would be useless here: the request's
+            // cookie header was captured at connect and never changes, and
+            // cfg.Token is fixed at startup, so it would return the same
+            // answer forever. A server-side epoch is the only thing a
+            // long-lived connection can observe. The page closes its own
+            // stream before signing out, but a stream opened by another tab
+            // would otherwise outlive the session and keep pushing the ledger.
+            if (Volatile.Read(ref sessionEpoch) != openedAtEpoch) break;
             await SendEvent(ctx, "overview", Overview(days), ct);
         }
     }
@@ -291,6 +331,20 @@ static async Task SendEvent(HttpContext ctx, string name, object payload, Cancel
     var frame = $"event: {name}\ndata: {json}\n\n";
     await ctx.Response.WriteAsync(frame, Encoding.UTF8, ct);
     await ctx.Response.Body.FlushAsync(ct);
+}
+
+// Mirrors the gateway's WarnLooseKeyFile, which is a local function in its own
+// Program.cs and so cannot be called from here.
+static void WarnLooseSecret(string file, string configDir)
+{
+    if (string.IsNullOrEmpty(file) || !OperatingSystem.IsLinux()) return;
+    var path = Keys.ResolvePath(file, configDir);
+    if (!File.Exists(path)) return;
+    const UnixFileMode groupOrOther = UnixFileMode.GroupRead | UnixFileMode.GroupWrite | UnixFileMode.GroupExecute
+        | UnixFileMode.OtherRead | UnixFileMode.OtherWrite | UnixFileMode.OtherExecute;
+    if ((File.GetUnixFileMode(path) & groupOrOther) != 0)
+        Console.Error.WriteLine(
+            $"[confluente-dashboard] warning: secret file '{file}' is group/other accessible — run: chmod 600 {path}");
 }
 
 static string Version() =>

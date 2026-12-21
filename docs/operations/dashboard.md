@@ -32,9 +32,11 @@ the same config directory:
 token_file: ~/.secrets/confluente-dashboard.key
 ```
 
-The dashboard refuses to start while no token is configured, for the same
-reason the gateway does: every local process can reach a loopback port, so the
-token is the whole authentication boundary.
+The dashboard refuses to start on a token shorter than 16 characters (an
+absent one included), for the same reason the gateway refuses an empty or
+default one: every local process can reach a loopback port, so the token is
+the whole authentication boundary, and sign-in is an unthrottled yes/no
+oracle. It also warns when the token file is readable by anyone but its owner.
 
 !!! warning "Not the gateway token"
     Use a different secret. The browser holds the dashboard token in a cookie,
@@ -127,6 +129,10 @@ the way you treat the gateway's.
   bind is not an origin boundary on its own.
 - **No prompt content anywhere.** The dashboard can only show what the ledger
   records, which is structure and cost, never prompts or completions.
+- **Signing out ends open streams.** `DELETE /api/session` clears the cookie
+  and bumps a server-side epoch, so an SSE stream opened by another tab stops
+  rather than outliving the session — a connection whose headers are already
+  on the wire cannot observe a cleared cookie any other way.
 
 Non-browser clients can send the token in `X-Confluente-Dashboard-Token` or as
 a bearer instead of a cookie:
@@ -155,9 +161,12 @@ slice would disagree with each other during a busy minute.
 
 ## Bundled web assets and the SBOM
 
-Bootstrap is vendored into the package rather than loaded from a CDN. A
-vendored copy cannot be patched by a distro update, so what is bundled and at
-which version is recorded in a CycloneDX SBOM that ships with the package:
+Bootstrap's **CSS only** is vendored into the package rather than loaded from
+a CDN; the JS bundle is deliberately not shipped, since the page drives every
+interaction from its own ES modules and would otherwise carry ~80KB of
+third-party script it never calls. A vendored copy cannot be patched by a
+distro update, so what is bundled and at which version is recorded in a
+CycloneDX SBOM that ships with the package:
 
 ```sh
 jq '.components[] | select(.name=="bootstrap")' \

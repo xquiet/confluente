@@ -54,6 +54,12 @@ public sealed class ReportStore
     public bool Available => Directory.Exists(_ledgerDir);
 
     /// <summary>
+    /// Windows currently held in the memo. A test seam for the eviction that
+    /// keeps a caller-chosen <c>days</c> from growing the cache without bound.
+    /// </summary>
+    public int MemoCount => _memo.Count;
+
+    /// <summary>
     /// The aggregated window for the trailing <paramref name="days"/> days,
     /// from the memo when fresh.
     /// </summary>
@@ -70,6 +76,14 @@ public sealed class ReportStore
 
         var window = ReplayWindow.Read(_ledgerDir, since, utcNow);
         _memo[days] = new Entry(window, utcNow, since);
+        // Drop whatever has aged out, every time a miss adds one. `days` comes
+        // from the query string, so without this an authenticated caller
+        // walking ?days=1..N pins one ReplayWindow per distinct value — none
+        // of which can ever be served again once its TTL passes, since a stale
+        // entry is always recomputed above.
+        foreach (var (key, entry) in _memo)
+            if (utcNow - entry.Built >= _ttl)
+                _memo.TryRemove(new KeyValuePair<int, Entry>(key, entry));
         return window;
     }
 

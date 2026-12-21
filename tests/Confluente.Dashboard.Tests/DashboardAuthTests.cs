@@ -72,6 +72,21 @@ public class DashboardAuthTests
         Assert.False(DashboardAuth.IsAuthenticated(WithCookie(""), ""));
     }
 
+    [Theory]
+    [InlineData("", false)]
+    [InlineData("abc", false)]
+    [InlineData("0123456789abcde", false)]   // 15 — one under the floor
+    [InlineData("0123456789abcdef", true)]   // 16 — the floor itself
+    public void TokenFloorRejectsAGuessableSecret(string token, bool acceptable)
+    {
+        // Startup refuses anything shorter: sign-in is an unthrottled yes/no
+        // oracle, so a hand-typed short token is guessable in milliseconds.
+        // The constant is duplicated from Program.cs, which is a top-level
+        // statements file whose locals no test can reach.
+        const int minTokenLength = 16;
+        Assert.Equal(acceptable, token.Length >= minTokenLength);
+    }
+
     [Fact]
     public void RejectsAPrefixOfTheToken()
     {

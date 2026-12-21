@@ -513,8 +513,9 @@ instance's entire spend history. A non-loopback bind needs TLS in front of it.
 File holding the bare dashboard token; wins over `token:`. **Use a different
 secret from the gateway's** — the browser holds this one in a cookie, which is
 a weaker place than a shell environment variable, and a cookie leak must not
-hand out the credential that spends money. The dashboard refuses to start
-while no token is configured.
+hand out the credential that spends money. The dashboard refuses to start on a
+token shorter than 16 characters, and warns when the file is group- or
+other-readable.
 
 ### `token`
 Inline token. Leave empty and use `token_file`: `dashboard.yaml` is tracked in

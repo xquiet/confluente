@@ -64,25 +64,9 @@
           "name": "css/bootstrap.min.css",
           "type": "file",
           "version": "5.3.9"
-        },
-        {
-          "bom-ref": "pkg:npm/bootstrap@5.3.9#js/bootstrap.bundle.min.js",
-          "hashes": [
-            {
-              "alg": "SHA-256",
-              "content": "4ad2ad30a7df1fa0a615c4cfeb1aeffbe92019a8dff0262c99464acbd56dca5c"
-            },
-            {
-              "alg": "SHA-512",
-              "content": "7beee486dc0f5e796f8db4a36f1565954f2ece0ab1010858675208e40c8a0bc1bf20694cb18a3e61a51479ae039dfbfa69d8eaefe74e30f5c528e3d33df1c901"
-            }
-          ],
-          "name": "js/bootstrap.bundle.min.js",
-          "type": "file",
-          "version": "5.3.9"
         }
       ],
-      "description": "Unmodified files from the upstream dist archive. Only these two of the archive's files are shipped; the source maps and the partial builds are not.",
+      "description": "Unmodified file from the upstream dist archive. Only the CSS is shipped: the page uses Bootstrap purely for layout and its data-bs-theme colour scheme, and drives every interaction from its own ES modules, so the JS bundle would be ~80KB of third-party script in the served surface doing nothing. The source maps and partial builds in the archive are not shipped either.",
       "externalReferences": [
         {
           "type": "website",
@@ -102,7 +86,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "5d852741e7ef7af956184256a5ab614a117a4357290c1d2bcbe227cfc8ad80b4"
+          "content": "b7df2d81ac1ba4097b4fb771fd2cee827398a338b64666fa9667091e30983c4f"
         }
       ],
       "licenses": [
@@ -188,7 +172,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:708aead0-f9ff-1217-4a59-83ccbedb8754",
+  "serialNumber": "urn:uuid:785dce5f-74f0-5e56-3c31-7175ee15bb10",
   "specVersion": "1.7",
   "version": 1
 }
