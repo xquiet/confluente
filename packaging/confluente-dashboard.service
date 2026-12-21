@@ -1,0 +1,49 @@
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# systemd USER unit, like the gateway's and for the same reason: the dashboard
+# reads the ledger inside the user's config directory and its token from the
+# user's home.
+#
+#   systemctl --user enable --now confluente-dashboard
+#
+# The dashboard is a reader. It never writes the ledger and holds no provider
+# key — but it does serve the instance's whole spend history, so its own token
+# is the boundary and the bind stays on loopback.
+
+[Unit]
+Description=Confluente gateway dashboard
+Documentation=file:///usr/share/doc/confluente/README.md
+# Wants, not Requires: the dashboard is useful without the gateway running —
+# it still reads the ledger from disk and shows the history, which is exactly
+# what is wanted after the gateway has died.
+Wants=confluente.service
+After=network-online.target confluente.service
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/confluente-dashboard
+Restart=on-failure
+RestartSec=5
+
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=read-only
+# Same note as the gateway's unit: systemd creates the configuration directory
+# before setting up the mount namespace, and ReadWritePaths= must name a path
+# that exists. The dashboard only needs to write the seeded dashboard.yaml;
+# the ledger it reads lives under the same root.
+ConfigurationDirectory=confluente
+ConfigurationDirectoryMode=0700
+ReadWritePaths=%E/confluente
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+LockPersonality=true
+MemoryDenyWriteExecute=false
+
+[Install]
+WantedBy=default.target

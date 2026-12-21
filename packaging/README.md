@@ -8,11 +8,18 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 RPM packaging. The spec lives at the repository root
 as `confluente.spec`; the helper files it installs live here.
 
-| File | Installed as |
-|---|---|
-| `confluente.sh` | `/usr/bin/confluente` |
-| `confluente-claude.sh` | `/usr/bin/confluente-claude` |
-| `confluente.service` | `/usr/lib/systemd/user/confluente.service` |
+| File | Installed as | Package |
+|---|---|---|
+| `confluente.sh` | `/usr/bin/confluente` | `confluente` |
+| `confluente-claude.sh` | `/usr/bin/confluente-claude` | `confluente` |
+| `confluente.service` | `/usr/lib/systemd/user/confluente.service` | `confluente` |
+| `confluente-dashboard.sh` | `/usr/bin/confluente-dashboard` | `confluente-dashboard` |
+| `confluente-dashboard.service` | `/usr/lib/systemd/user/confluente-dashboard.service` | `confluente-dashboard` |
+
+The spec builds two packages. `confluente-dashboard` is a subpackage that
+`Requires: confluente = %{version}-%{release}` — it reads the gateway's ledger
+format and calls its `/stats`, so the two are versioned together even though
+the dashboard assembly carries its own `<Version>`.
 
 ## Building
 
@@ -36,10 +43,19 @@ cp ~/.nuget/packages/yamldotnet/16.1.3/yamldotnet.16.1.3.nupkg ~/rpmbuild/SOURCE
 # curl -L https://www.nuget.org/api/v2/package/YamlDotNet/16.1.3 \
 #      -o ~/rpmbuild/SOURCES/yamldotnet.16.1.3.nupkg
 
-# 3. SRPM, then the binary package
+# 3. SRPM, then the binary packages
 cp confluente.spec ~/rpmbuild/SPECS/
 rpmbuild -ba ~/rpmbuild/SPECS/confluente.spec
-rpmlint ~/rpmbuild/RPMS/x86_64/confluente-$V-1.*.x86_64.rpm
+rpmlint ~/rpmbuild/RPMS/x86_64/confluente-$V-*.x86_64.rpm
+rpmlint ~/rpmbuild/RPMS/x86_64/confluente-dashboard-$V-*.x86_64.rpm
+```
+
+The spec installs `sbom/*.cdx.json` into the documentation directory, and
+`git archive` only packs committed files — so regenerate and **commit** the
+SBOM before building:
+
+```sh
+tools/sbom.sh && tools/sbom.sh --check
 ```
 
 Bumping the YamlDotNet version means updating three places in step: the

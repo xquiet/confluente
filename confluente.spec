@@ -19,7 +19,7 @@
 
 Name:           confluente
 Version:        0.4.0
-Release:        2%{?dist}
+Release:        3%{?dist}
 Summary:        Local gateway routing coding agents across LLM APIs by cost and capability
 # SPDX: AGPL-3.0-or-later. Spelled the legacy way because some rpmlint license
 # lists accept only that.
@@ -58,6 +58,32 @@ by forwarding the client's own OAuth token.
 Every request is written to a JSON-lines ledger recording the model chosen,
 why, and what it cost.
 
+%package dashboard
+Summary:        Read-only web dashboard for the Confluente gateway
+Requires:       %{name} = %{version}-%{release}
+Requires:       aspnetcore-runtime-10.0
+Requires:       dotnet-host
+
+%description dashboard
+A local web view of what the Confluente gateway did: requests served, what
+each cost, which provider and model handled it, how long it took, and every
+operational issue it hit — upstream errors, failovers, quarantines and
+credit exhaustion.
+
+It reads the gateway's own JSON-lines ledger and incident log from disk, and
+polls the gateway's authenticated /stats endpoint for the live state only the
+running process knows (which providers and models are currently benched, how
+much subscription quota is left, the model registry).
+
+The dashboard is a reader: it holds no provider key, writes nothing to the
+ledger, and exposes no endpoint that changes the gateway's behaviour. It runs
+as a separate process on its own loopback port with its own token, so the
+port that holds the provider keys serves nothing but the API.
+
+The web assets (Bootstrap) are bundled, not fetched from a CDN; the page runs
+under a Content-Security-Policy with no inline script. A CycloneDX SBOM for
+the bundled components ships in the documentation directory.
+
 %prep
 %autosetup -p1
 
@@ -84,6 +110,7 @@ export DOTNET_CLI_TELEMETRY_OPTOUT=1
 export DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
 
 dotnet restore src/Confluente/Confluente.csproj --source localfeed
+dotnet restore src/Confluente.Dashboard/Confluente.Dashboard.csproj --source localfeed
 
 dotnet publish src/Confluente/Confluente.csproj \
     --no-restore \
@@ -94,12 +121,29 @@ dotnet publish src/Confluente/Confluente.csproj \
     -p:Version=%{version} \
     -p:DebugType=none
 
+# The dashboard is versioned independently of the gateway (it is its own
+# subpackage and may be upgraded on its own), so %%{version} is NOT forced
+# onto it — its <Version> in the csproj stands.
+dotnet publish src/Confluente.Dashboard/Confluente.Dashboard.csproj \
+    --no-restore \
+    --configuration Release \
+    --framework %{dotnet_tfm} \
+    --output publish-dashboard \
+    -p:UseAppHost=false \
+    -p:DebugType=none
+
 %install
 install -d %{buildroot}%{_confluente_lib}
 # Framework-dependent output: assemblies, the deps/runtimeconfig pair, and
 # the XML documentation file.
-install -p -m 0644 publish/*.dll                %{buildroot}%{_confluente_lib}/
-install -p -m 0644 publish/*.json               %{buildroot}%{_confluente_lib}/
+# Named rather than globbed: the Web SDK also emits
+# Confluente.staticwebassets.endpoints.json (a manifest for a static-asset
+# pipeline this app does not use) and web.config (IIS), neither of which
+# belongs in the package.
+install -p -m 0644 publish/Confluente.dll       %{buildroot}%{_confluente_lib}/
+install -p -m 0644 publish/YamlDotNet.dll       %{buildroot}%{_confluente_lib}/
+install -p -m 0644 publish/Confluente.runtimeconfig.json %{buildroot}%{_confluente_lib}/
+install -p -m 0644 publish/Confluente.deps.json %{buildroot}%{_confluente_lib}/
 install -p -m 0644 publish/Confluente.xml       %{buildroot}%{_confluente_lib}/
 
 install -D -p -m 0755 packaging/confluente.sh   %{buildroot}%{_bindir}/confluente
@@ -123,6 +167,53 @@ install -p -m 0644 config/models.yaml           %{buildroot}%{_sysconfdir}/%{nam
 # User unit, not a system one: the gateway reads the user's key files.
 install -D -p -m 0644 packaging/confluente.service \
     %{buildroot}%{_userunitdir}/%{name}.service
+
+# ---- dashboard subpackage ----
+
+# Its own assembly plus the static web assets it serves. The dashboard loads
+# wwwroot from next to its assembly, so the tree is installed whole.
+install -d %{buildroot}%{_confluente_lib}
+install -p -m 0644 publish-dashboard/Confluente.Dashboard.dll \
+    %{buildroot}%{_confluente_lib}/
+install -p -m 0644 publish-dashboard/Confluente.Dashboard.runtimeconfig.json \
+    %{buildroot}%{_confluente_lib}/
+install -p -m 0644 publish-dashboard/Confluente.Dashboard.deps.json \
+    %{buildroot}%{_confluente_lib}/
+install -p -m 0644 publish-dashboard/Confluente.Dashboard.xml \
+    %{buildroot}%{_confluente_lib}/
+# Deliberately not installed from publish-dashboard/: web.config (IIS) and
+# Confluente.Dashboard.staticwebassets.endpoints.json, which describes the
+# pre-compressed variants dropped below.
+
+# Static assets, preserving the directory layout the page references.
+# Three kinds of file are deliberately left out:
+#   *.gz, *.br  pre-compressed siblings the SDK emits. The dashboard serves
+#               wwwroot through a plain PhysicalFileProvider, which does not
+#               negotiate them, so they would be dead weight.
+#   VENDOR.json the provenance manifest tools/sbom.sh reads at build time.
+#               Its content is already in the shipped SBOM; serving it from
+#               the web root would publish it to no purpose.
+find publish-dashboard/wwwroot -type f \
+    ! -name '*.gz' ! -name '*.br' ! -name 'VENDOR.json' | while read -r f; do
+    rel=${f#publish-dashboard/}
+    install -D -p -m 0644 "$f" "%{buildroot}%{_confluente_lib}/$rel"
+done
+
+install -D -p -m 0755 packaging/confluente-dashboard.sh \
+    %{buildroot}%{_bindir}/confluente-dashboard
+
+install -p -m 0644 config/dashboard.yaml          %{buildroot}%{_sysconfdir}/%{name}/
+
+install -D -p -m 0644 packaging/confluente-dashboard.service \
+    %{buildroot}%{_userunitdir}/%{name}-dashboard.service
+
+# SBOM for the bundled web assets and managed dependencies. Shipped in the
+# package because the assets are vendored: no distro update can patch them,
+# so what is bundled and at which version has to travel with the binary.
+install -D -p -m 0644 sbom/confluente-dashboard.cdx.json \
+    %{buildroot}%{_datadir}/doc/%{name}/sbom/confluente-dashboard.cdx.json
+install -D -p -m 0644 sbom/confluente.cdx.json \
+    %{buildroot}%{_datadir}/doc/%{name}/sbom/confluente.cdx.json
 
 # Manual page, generated here rather than carried in the source tree.
 install -d %{buildroot}%{_mandir}/man1
@@ -252,15 +343,70 @@ falls back to
 EOF
 chmod 0644 %{buildroot}%{_mandir}/man1/confluente-claude.1
 
+cat > %{buildroot}%{_mandir}/man1/confluente-dashboard.1 <<'EOF'
+.TH CONFLUENTE-DASHBOARD 1 "2026" "confluente %{version}" "User Commands"
+.SH NAME
+confluente\-dashboard \- read-only web view of the Confluente gateway
+.SH SYNOPSIS
+.B confluente-dashboard
+.RI [ config-dir ]
+.br
+.B confluente-dashboard \-\-version
+.SH DESCRIPTION
+.B confluente-dashboard
+serves a local web page showing what the gateway did: requests served, cost,
+which provider and model handled each one, latency percentiles, and every
+operational issue recorded \- upstream errors, failovers, quarantines and
+credit exhaustion.
+.PP
+History comes from the gateway's JSON-lines ledger and incident log on disk,
+so it survives a gateway restart and is readable even while the gateway is
+down. Live state \- which providers and models are benched right now,
+subscription quota, the model registry \- is polled from the gateway's
+authenticated
+.I /stats
+endpoint.
+.PP
+The dashboard is a reader. It holds no provider key, writes nothing to the
+ledger, and exposes no endpoint that changes the gateway's behaviour.
+.SH CONFIGURATION
+Settings live in
+.I dashboard.yaml
+in the same configuration directory the gateway uses. The dashboard requires
+its own token, separate from the gateway's, and refuses to start without one:
+.PP
+.RS
+openssl rand -hex 24 > ~/.secrets/confluente-dashboard.key
+.br
+chmod 600 ~/.secrets/confluente-dashboard.key
+.RE
+.PP
+then set
+.I token_file
+to that path.
+.SH SECURITY
+The dashboard serves the instance's entire spend history, so its token is the
+whole authentication boundary and the default bind is loopback. The token
+travels in an HttpOnly, SameSite=Strict cookie over plain HTTP; a
+non-loopback bind needs TLS in front of it.
+.SH SEE ALSO
+.BR confluente (1)
+EOF
+chmod 0644 %{buildroot}%{_mandir}/man1/confluente-dashboard.1
+
 %files
 %license LICENSE
 %doc README.md NOTICE LICENSING.md CONTRIBUTING.md spec.md spec-organized-mode.md templates
 %{_bindir}/confluente
 %{_bindir}/confluente-claude
 %dir %{_confluente_lib}
-%{_confluente_lib}/*.dll
-%{_confluente_lib}/*.json
+# Named rather than globbed: %%{_confluente_lib}/*.dll would swallow the
+# dashboard subpackage's assembly and its json siblings.
+%{_confluente_lib}/Confluente.dll
+%{_confluente_lib}/Confluente.runtimeconfig.json
+%{_confluente_lib}/Confluente.deps.json
 %{_confluente_lib}/Confluente.xml
+%{_confluente_lib}/YamlDotNet.dll
 %dir %{_sysconfdir}/%{name}
 %config(noreplace) %{_sysconfdir}/%{name}/gateway.yaml
 %config(noreplace) %{_sysconfdir}/%{name}/providers.yaml
@@ -268,3 +414,19 @@ chmod 0644 %{buildroot}%{_mandir}/man1/confluente-claude.1
 %{_userunitdir}/%{name}.service
 %{_mandir}/man1/confluente.1*
 %{_mandir}/man1/confluente-claude.1*
+
+%files dashboard
+%license LICENSE
+%dir %{_datadir}/doc/%{name}/sbom
+%{_datadir}/doc/%{name}/sbom/confluente.cdx.json
+%{_datadir}/doc/%{name}/sbom/confluente-dashboard.cdx.json
+%{_bindir}/confluente-dashboard
+%{_confluente_lib}/Confluente.Dashboard.dll
+%{_confluente_lib}/Confluente.Dashboard.runtimeconfig.json
+%{_confluente_lib}/Confluente.Dashboard.deps.json
+%{_confluente_lib}/Confluente.Dashboard.xml
+%dir %{_confluente_lib}/wwwroot
+%{_confluente_lib}/wwwroot/*
+%config(noreplace) %{_sysconfdir}/%{name}/dashboard.yaml
+%{_userunitdir}/%{name}-dashboard.service
+%{_mandir}/man1/confluente-dashboard.1*
