@@ -44,7 +44,9 @@ if [ $# -gt 0 ]; then
     exec dotnet "$LIBDIR/Confluente.dll" "$@"
 fi
 
-if [ ! -d "$CONFIG_DIR" ]; then
+# Keyed on gateway.yaml, not on the directory: the systemd unit creates the
+# directory empty before this script runs.
+if [ ! -f "$CONFIG_DIR/gateway.yaml" ]; then
     mkdir -p "$CONFIG_DIR"
     cp -n "$SKEL"/gateway.yaml "$SKEL"/providers.yaml "$SKEL"/models.yaml "$CONFIG_DIR"/
     chmod 700 "$CONFIG_DIR"
