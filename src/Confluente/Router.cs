@@ -47,7 +47,7 @@ public sealed class RouteResult
     /// Input rate ($/MTok) at <see cref="PriceTier"/> — the pay-as-you-go rate
     /// even when <see cref="Billing"/> is <c>subscription</c>, so the ledger
     /// can price the request's real token counts once they are known
-    /// (<see cref="Pricing.Cost"/>) without re-consulting the price store at a
+    /// (<see cref="Pricing.Cost(double, double, int, int)"/>) without re-consulting the price store at a
     /// possibly different clock reading.
     /// </summary>
     public double RateCostIn { get; init; }

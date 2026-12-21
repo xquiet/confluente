@@ -282,8 +282,15 @@ public sealed class QuotaTracker
         while (_notices.TryDequeue(out var n)) yield return n;
     }
 
-    // Anthropic reports a 0-1 fraction; a trailing % (or a value above 1) is
-    // read as a percentage so either spelling lands on the same scale.
+    /// <summary>
+    /// Parses an <c>anthropic-ratelimit-unified-*-utilization</c> header value
+    /// to a 0-1 fraction, or null when it is absent or unparseable.
+    /// </summary>
+    /// <remarks>
+    /// Anthropic reports a 0-1 fraction; a trailing <c>%</c> (or a value above
+    /// 1) is read as a percentage so either spelling lands on the same scale.
+    /// </remarks>
+    /// <param name="raw">The raw header value.</param>
     public static double? ParseUtilization(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
@@ -295,7 +302,11 @@ public sealed class QuotaTracker
         return percent || v > 1 ? v / 100 : v;
     }
 
-    // Unix seconds, or an ISO-8601 timestamp.
+    /// <summary>
+    /// Parses a quota-window reset header to UTC, or null when it is absent or
+    /// unparseable. Accepts Unix seconds or an ISO-8601 timestamp.
+    /// </summary>
+    /// <param name="raw">The raw header value.</param>
     public static DateTime? ParseReset(string? raw)
     {
         if (string.IsNullOrWhiteSpace(raw)) return null;
