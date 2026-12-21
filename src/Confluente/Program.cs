@@ -147,6 +147,10 @@ var incidentLog = new IncidentLog(ledgerDir, cfg.Gateway.LedgerRetentionDays, cf
     logger: loggerFactory.CreateLogger(LogCategories.Incidents));
 if (cfg.Gateway.Incidents)
     log.Info($"issues logged to {Path.Combine(ledgerDir, "incidents.jsonl")}");
+var metrics = new Metrics(ledgerDir, incidents: incidentLog);
+// Count every row the ledger writes, from whichever of the three paths wrote
+// it. See Ledger.OnAppend for why this is an observer and not a call per site.
+ledger.OnAppend = metrics.RecordServed;
 var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimit,
     utilizationLimit: cfg.Gateway.SubscriptionUtilizationLimit);
 var sessions = new SessionTracker();
@@ -237,6 +241,77 @@ app.MapGet("/v1/models", (HttpContext ctx) =>
         ["context_window"] = ctxById.TryGetValue(id, out var c) ? c : null
     }).ToList();
     return Results.Json(new { data, has_more = false, first_id = ids[0], last_id = ids[^1] });
+});
+
+// Operational snapshot: what this instance has served and what went wrong.
+// Authenticated like /v1/messages, never open like /healthz — these numbers
+// are the instance's spend and a fingerprint of its configuration.
+app.MapGet("/stats", (HttpContext ctx) =>
+{
+    var authReason = RequireAuth(ctx, cfg);
+    if (authReason != null)
+    {
+        Note(incidentLog, "auth_rejected", null, null, 401, authReason, false, null, new List<string>(), null);
+        return Results.Json(ErrorEnvelope("authentication_error", authReason),
+            statusCode: (int)HttpStatusCode.Unauthorized);
+    }
+
+    // ?days= widens the replay window. Clamped to the retention, because
+    // files past it have been pruned: a larger number would quietly report a
+    // shorter window than it claims.
+    var days = cfg.Gateway.StatsWindowDays;
+    if (int.TryParse(ctx.Request.Query["days"], out var asked) && asked > 0)
+        days = cfg.Gateway.LedgerRetentionDays > 0 ? Math.Min(asked, cfg.Gateway.LedgerRetentionDays) : asked;
+
+    var now = DateTime.UtcNow;
+    var snapshot = metrics.Snapshot(days, AppVersion(), now);
+    // Live in-process state the files cannot carry: which providers and models
+    // are benched right now, and how close the subscription is to its ceiling.
+    // This is the half of the picture a ledger reader can never reconstruct.
+    snapshot["quarantine"] = new Dictionary<string, object?>
+    {
+        ["providers"] = failureTracker.QuarantinedProviders(now).OrderBy(p => p).ToList(),
+        ["models"] = quotaTracker.QuarantinedIds(now).OrderBy(m => m).ToList(),
+        ["subscription_blocked"] = quotaTracker.UtilizationBlocked(now)
+    };
+    snapshot["subscription"] = new Dictionary<string, object?>
+    {
+        ["limit_per_5h"] = cfg.Gateway.SubscriptionQuotaLimit,
+        ["utilization_limit"] = cfg.Gateway.SubscriptionUtilizationLimit,
+        ["used_per_model"] = subscriptionModelIds
+            .ToDictionary(id => id, id => quotaTracker.CountInWindow(id, now)),
+        ["exhausted"] = quotaTracker.ExhaustedIds(subscriptionModelIds, now).OrderBy(m => m).ToList()
+    };
+    // The registry and the switches that shape routing, so the reader can tell
+    // a model missing from the breakdown ("never picked") from one that is not
+    // eligible at all.
+    snapshot["gateway"] = new Dictionary<string, object?>
+    {
+        ["bind"] = cfg.Gateway.Bind,
+        ["default_model"] = cfg.Gateway.DefaultModel,
+        ["pin"] = pinFile.Value,
+        ["dry_run"] = cfg.Gateway.DryRun,
+        ["affinity"] = cfg.Gateway.Affinity,
+        ["subscription_mode"] = cfg.Gateway.SubscriptionMode,
+        ["max_failovers"] = cfg.Gateway.MaxFailovers,
+        ["max_concurrent_requests"] = cfg.Gateway.MaxConcurrentRequests,
+        ["incidents_enabled"] = cfg.Gateway.Incidents
+    };
+    snapshot["models"] = cfg.Models.Where(m => !m.Disabled).Select(m => new Dictionary<string, object?>
+    {
+        ["id"] = m.Id,
+        ["provider"] = m.Provider,
+        ["wire"] = cfg.Providers.TryGetValue(m.Provider, out var pd) ? pd.Wire : null,
+        ["context"] = m.Context,
+        ["caps"] = m.Caps,
+        ["quality"] = m.Quality,
+        ["subscription"] = m.Subscription,
+        ["auto_eligible"] = m.AutoEligible,
+        // Local models cost nothing to run; a price of zero here is real, not
+        // a missing seed.
+        ["local"] = cfg.Providers.TryGetValue(m.Provider, out var pl) && pl.Auth == "none"
+    }).ToList();
+    return Results.Json(snapshot);
 });
 
 app.MapPost("/v1/messages/count_tokens", async (HttpContext ctx) =>

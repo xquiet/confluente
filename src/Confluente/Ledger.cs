@@ -369,11 +369,29 @@ public sealed class Ledger
     }
 
     /// <summary>
+    /// Called with each row as it is appended. <see cref="Metrics"/> subscribes
+    /// so its process counters count exactly what reached the file.
+    /// </summary>
+    /// <remarks>
+    /// An observer here rather than a counter call at each write site: the
+    /// gateway appends rows from three paths (dry run, classifier, served
+    /// request), and a fourth added later would silently go uncounted. The
+    /// callback runs inside the append, so it must not throw and must not
+    /// block — <see cref="Metrics.RecordServed"/> only touches interlocked
+    /// scalars.
+    /// </remarks>
+    public Action<LedgerEntry>? OnAppend { get; set; }
+
+    /// <summary>
     /// Serializes <paramref name="entry"/> as one JSON line and appends it to
     /// the current file, rotating it to a dated file first when the UTC day
     /// has rolled over. Thread-safe.
     /// </summary>
-    public void Append(LedgerEntry entry) => _log.Append(Serialize(entry));
+    public void Append(LedgerEntry entry)
+    {
+        _log.Append(Serialize(entry));
+        OnAppend?.Invoke(entry);
+    }
 
     /// <summary>
     /// The ledger files, newest first: the current <c>requests.jsonl</c>
