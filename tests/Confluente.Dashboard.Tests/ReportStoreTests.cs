@@ -148,6 +148,24 @@ public class ReportStoreTests
     }
 
     [Fact]
+    public void StaleMemoEntriesAreEvicted()
+    {
+        // `days` reaches the store from the query string, so without eviction
+        // a caller walking ?days=1..N pins one ReplayWindow per value — none
+        // of which can be served again once its TTL has passed.
+        var dir = TempDir();
+        File.WriteAllLines(Path.Combine(dir, "requests.jsonl"), new[] { Row(T0) });
+        var store = new ReportStore(dir, ttlSeconds: 1);
+
+        for (var i = 1; i <= 50; i++) store.Window(i, T0);
+        Assert.Equal(50, store.MemoCount);
+
+        // One request past the TTL sweeps every entry aged out by then.
+        store.Window(1, T0.AddSeconds(30));
+        Assert.Equal(1, store.MemoCount);
+    }
+
+    [Fact]
     public void ReportExposesTheBucketWidthItUsed()
     {
         // The browser labels the time axis from this: a daily bucket labelled
