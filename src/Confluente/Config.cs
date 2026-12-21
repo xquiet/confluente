@@ -74,6 +74,14 @@ public sealed class GatewaySettings
     public bool Incidents { get; set; } = true;
 
     /// <summary>
+    /// Default window, in days, that <c>GET /stats</c> replays from the ledger
+    /// and incident files when the request carries no <c>?days=</c>. Clamped
+    /// at read time to <see cref="LedgerRetentionDays"/>, past which the files
+    /// have been pruned.
+    /// </summary>
+    public int StatsWindowDays { get; set; } = 1;
+
+    /// <summary>
     /// Where the gateway's operational log goes: console, the systemd
     /// journal, syslog (local or remote, optionally over TLS), JSON lines —
     /// any combination. Absent: journald under systemd, console otherwise.

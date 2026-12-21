@@ -83,6 +83,7 @@ public sealed class IncidentLog
     private readonly bool _enabled;
     private readonly ILogger? _logger;
     private long _writeFailures;
+    private long _appended;
 
     /// <summary>
     /// Opens the incident log in <paramref name="dir"/>.
@@ -113,12 +114,22 @@ public sealed class IncidentLog
     public long WriteFailures => Interlocked.Read(ref _writeFailures);
 
     /// <summary>
+    /// Incidents raised since start, counted whether or not the row reached
+    /// disk — the count is of events, not of successful writes, and it is
+    /// bumped even when <c>incidents: false</c> keeps the file empty. This is
+    /// the single source <see cref="Metrics"/> reads, so a new call site
+    /// cannot add an incident the counters miss.
+    /// </summary>
+    public long Appended => Interlocked.Read(ref _appended);
+
+    /// <summary>
     /// Serializes and appends <paramref name="entry"/> — a no-op when
     /// disabled. Swallows I/O failures and counts them: an incident write is
     /// bookkeeping, never a reason to fail the request it describes.
     /// </summary>
     public void Append(IncidentEntry entry)
     {
+        Interlocked.Increment(ref _appended);
         _logger?.Warn(Describe(entry),
             ("kind", entry.Kind), ("provider", entry.Provider), ("model", entry.Model),
             ("status", entry.Status), ("retry_after_seconds", entry.RetryAfterSeconds),
