@@ -368,6 +368,16 @@
 # (auth: key). Prices are the API-key rates; subscription: true marks the
 # entry eligible for zero-cost ranking in subscription mode. Caps are
 # provisional until fixture-tested against the real endpoints (spec §4.2).
+- id: claude-fable-5
+  provider: anthropic
+  context: 1000000
+  caps: [tool-use:reliable, thinking, vision, coding]
+  subscription: true
+  prices:
+    cost_in: 10.00
+    cost_out: 50.00
+    cache_hit_in: 1.00
+
 - id: claude-opus-5
   provider: anthropic
   context: 1000000
