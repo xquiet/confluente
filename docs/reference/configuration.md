@@ -22,6 +22,8 @@ bind: http://127.0.0.1:8787
 token_file: ~/.secrets/confluente.key
 default_model: auto
 ledger_dir: ledger
+incidents: true
+stats_window_days: 1
 dry_run: false
 price_ttl_days: 7
 auth_mode: both
@@ -67,6 +69,11 @@ Where the request log is written. Relative to the config directory, so
 Days of rotated ledger files to keep. The current `requests.jsonl` rolls over
 to `requests-YYYY-MM-DD.jsonl` at midnight UTC; older files are deleted at
 startup and on each rollover. `0` never prunes. Default `30`.
+
+### `stats_window_days`
+Default replay window, in days, for [`GET /stats`](http-api.md#get-stats) when
+the request carries no `?days=`. Clamped at read time to
+`ledger_retention_days`, past which the files have been pruned. Default `1`.
 
 ### `dry_run`
 When `true`, the gateway answers with its routing decision and writes a ledger
@@ -477,3 +484,60 @@ glm-5.3:
   cost_in: 0.29
   cost_out: 1.14
 ```
+
+---
+
+## dashboard.yaml
+
+Read only by [`confluente-dashboard`](../operations/dashboard.md); the gateway
+never reads this file. It lives in the same config directory, next to
+`gateway.yaml`. A missing file means the dashboard runs on defaults — but it
+still refuses to start without a token.
+
+```yaml
+bind: http://127.0.0.1:8788
+token_file: ~/.secrets/confluente-dashboard.key
+gateway_url: ""
+gateway_token_file: ""
+poll_seconds: 5
+window_days: 7
+read_only: true
+```
+
+### `bind`
+Listen address. Loopback by default, for the same reason the gateway's is: the
+token is the whole authentication boundary, and this surface serves the
+instance's entire spend history. A non-loopback bind needs TLS in front of it.
+
+### `token_file`
+File holding the bare dashboard token; wins over `token:`. **Use a different
+secret from the gateway's** — the browser holds this one in a cookie, which is
+a weaker place than a shell environment variable, and a cookie leak must not
+hand out the credential that spends money. The dashboard refuses to start
+while no token is configured.
+
+### `token`
+Inline token. Leave empty and use `token_file`: `dashboard.yaml` is tracked in
+git and installed into `/etc`.
+
+### `gateway_url`
+Gateway to poll for live state. Empty means the gateway's own `bind:` from
+`gateway.yaml`, which is right whenever both run on this machine.
+
+### `gateway_token_file`
+File holding the token presented to the gateway's authenticated `/stats`.
+Empty means the gateway's own `token_file`, which is the usual arrangement.
+
+### `poll_seconds`
+Seconds between gateway polls. Every connected browser is fed from one poll,
+so this bounds the load on the gateway regardless of how many tabs are open.
+Default `5`.
+
+### `window_days`
+Default replay window for the report. Bounded in practice by
+`ledger_retention_days`. Default `7`.
+
+### `read_only`
+Reserved. The dashboard exposes no mutating endpoint today; this is the
+explicit statement of that, so a future control surface has to check it rather
+than appearing silently. Default `true`.
