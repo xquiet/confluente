@@ -1,0 +1,51 @@
+# Confluente dashboard — a read-only web view of what the gateway did.
+#
+# Read by confluente-dashboard only; the gateway never reads this file. It
+# lives in the same config directory, next to gateway.yaml.
+
+# Loopback by default, for the same reason the gateway's bind is: the token is
+# the whole authentication boundary, and this surface serves the instance's
+# entire spend history. A non-loopback bind needs TLS in front of it — the
+# token travels in a cookie over plain HTTP otherwise.
+bind: http://127.0.0.1:8788
+
+# Shared secret the browser must present. DELIBERATELY NOT the gateway token:
+# the browser holds this one in a cookie, which is a weaker place than a shell
+# environment variable, and a cookie leak must not hand out the credential
+# that spends money.
+#
+# This file is tracked in git and installed as /etc/confluente/dashboard.yaml,
+# so the secret does NOT belong here. Point token_file at a file holding the
+# bare token (it wins over `token:`):
+#
+#   openssl rand -hex 24 > ~/.secrets/confluente-dashboard.key
+#   chmod 600 ~/.secrets/confluente-dashboard.key
+#
+# The dashboard refuses to start while no token is configured.
+token_file: ~/.secrets/confluente-dashboard.key
+token: ""
+
+# Gateway to poll for live state — quarantines, subscription quota, the model
+# registry and uptime, none of which the ledger on disk can carry. Left empty,
+# the gateway's own `bind:` from gateway.yaml is used, so the usual
+# both-on-this-machine case needs nothing here.
+gateway_url: ""
+
+# Token presented to the gateway's authenticated /stats. Left empty, the
+# gateway's own token_file is read, which is the usual arrangement.
+gateway_token_file: ""
+
+# Seconds between gateway polls. Every connected browser is fed from one
+# poll, so this bounds the load on the gateway no matter how many tabs are
+# open.
+poll_seconds: 5
+
+# Default replay window in days for the report, when the browser asks for no
+# particular range. Bounded in practice by ledger_retention_days in
+# gateway.yaml: past that, the files have been pruned.
+window_days: 7
+
+# Reserved. The dashboard exposes no mutating endpoint at all today; this is
+# the explicit statement of that, so a future control surface (pinning a
+# model, lifting a quarantine) has to check it rather than appearing silently.
+read_only: true
