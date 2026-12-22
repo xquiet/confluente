@@ -136,6 +136,23 @@ cc_healthy() {
     curl -fsS --max-time 1 "$CC_BIND/healthz" >/dev/null 2>&1
 }
 
+# Soft warning when a local model server (a provider the gateway reports with
+# "local": true-style auth: none entries) is not answering. Reads the gateway's
+# /stats local_upstreams list; a gateway built before that key simply prints
+# nothing. Never blocks the launch: organized mode degrades to cloud models,
+# it does not stop working.
+cc_warn_local() {
+    cc_stats="$(curl -fsS --max-time 3 -H "Authorization: Bearer $CC_TOKEN" \
+        -H "X-Confluente-Token: $CC_TOKEN" "$CC_BIND/stats?days=1" 2>/dev/null)" || return 0
+    printf '%s' "$cc_stats" | tr -d ' \n' | grep -o '"provider":"[^"]*","api_base":"[^"]*","reachable":false' |
+        sed 's/"provider":"\([^"]*\)","api_base":"\([^"]*\)".*/\1 \2/' |
+        while read -r cc_p cc_b; do
+            printf '%s: warning: local model server %s (%s) is not answering — its models route nowhere\n' \
+                "$PROG" "$cc_p" "$cc_b" >&2
+        done
+    return 0
+}
+
 while [ $# -gt 0 ]; do
     case $1 in
         -h|--help)          usage ;;
@@ -230,6 +247,8 @@ if ! cc_healthy; then
 fi
 
 export ANTHROPIC_BASE_URL="$CC_BIND"
+
+cc_warn_local
 
 if [ "$CC_SUB" -eq 1 ]; then
     # Subscription mode: claude authenticates upstream with its own OAuth

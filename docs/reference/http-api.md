@@ -65,6 +65,11 @@ Two sources, kept apart in the response rather than merged:
 
 - **`process`** — in-memory counters since this process started. Free to read,
   lost on restart, which `started_at` states plainly.
+- **`local_upstreams`** — one entry per `auth: none` provider (Colibri,
+  Ollama) that has at least one enabled model: whether its server answered a
+  2-second probe of `GET /v1/models` just now. Cached for 30 seconds.
+  `confluente-claude` reads this to warn when a local coder is down, and the
+  dashboard shows the same condition as a warning chip.
 - **everything else** — replayed from `requests.jsonl` and `incidents.jsonl`
   over the window. Survives a restart.
 
@@ -102,6 +107,9 @@ them would double-count it.
     "by_kind": {"failover": 14, "upstream_error": 4, "model_quarantined": 1},
     "by_provider": {"zai": 12, "kimi": 7}},
   "recent": [{"type": "request", "...": "…"}],
+  "local_upstreams": [{"provider": "colibri",
+                       "api_base": "http://127.0.0.1:8000",
+                       "reachable": true}],
   "quarantine": {"providers": ["kimi"], "models": ["claude-opus-5"],
                  "subscription_blocked": false},
   "subscription": {"limit_per_5h": 0, "utilization_limit": 0.95,
