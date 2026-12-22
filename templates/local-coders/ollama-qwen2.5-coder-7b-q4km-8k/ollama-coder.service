@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# systemd USER unit template: the Ollama server tuned for Confluente's
+# ollama-qwen2.5-coder-7b-q4km-8k preset. Copy it into your user units:
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp ollama-coder.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ollama-coder
+#
+# Skip this file if the distribution's ollama package already ships a unit
+# you use; then put the two Environment= lines in a drop-in instead.
+# Create the model once first:
+#   ollama pull qwen2.5-coder:7b
+#   ollama create qwen2.5-coder:7b-8k -f Modelfile
+# Ollama wants the GPU to itself — do not enable a Colibri unit alongside.
+
+[Unit]
+Description=Ollama server for Confluente local coder presets
+# Starts before the gateway so the first routed request finds it up; the
+# gateway does not depend on it and runs fine without it.
+Before=confluente.service
+
+[Service]
+Type=simple
+# Fit the whole 8k window in 6 GB of GPU memory (preset README).
+Environment=OLLAMA_FLASH_ATTENTION=1
+Environment=OLLAMA_KV_CACHE_TYPE=q8_0
+ExecStart=/usr/bin/ollama serve
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

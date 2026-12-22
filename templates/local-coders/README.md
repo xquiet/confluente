@@ -100,6 +100,25 @@ mkdir -p /path/to/project/.claude/agents
 cp $P/implementer.md /path/to/project/.claude/agents/
 ```
 
+## Start at login (systemd user units)
+
+Each preset ships a user unit template (`*.service`) that runs its server and
+orders it before the gateway. Copy, enable, done:
+
+```sh
+mkdir -p ~/.config/systemd/user
+cp $P/*.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now <unit>    # colibri-qwen3-coder, colibri-bonsai2 or ollama-coder
+```
+
+The ExecStart paths point at the scripts the RPM installs under
+`/usr/share/doc/confluente/templates`; from a source checkout, edit the path.
+Enable at most one unit at a time: one Colibri process serves one model, and
+Ollama wants the GPU to itself. The gateway never depends on these units — a
+missing local server only shows up as the launch warning and the dashboard
+chip, while routing degrades to the cloud models.
+
 ## Make your own
 
 Copy a directory, rename it after the new model, and change the `id`,
