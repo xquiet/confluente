@@ -1,0 +1,34 @@
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# systemd USER unit template: Colibri serving Ternary-Bonsai-2 9B for
+# Confluente's organized mode. Copy it into your user units and enable it:
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp colibri-bonsai2.service ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now colibri-bonsai2
+#
+# ExecStart points at the serve script the confluente package installs under
+# /usr/share/doc. Running from a source checkout instead: change the path.
+# One Colibri process serves one model — do not enable two presets at once.
+# Download the weights once first: coli setup --model bonsai-9b --no-start
+
+[Unit]
+Description=Colibri serving Ternary-Bonsai-2 9B for Confluente
+# Starts before the gateway so the first routed request finds it up; the
+# gateway does not depend on it and runs fine without it.
+Before=confluente.service
+
+[Service]
+Type=simple
+# Override any of serve.sh's knobs here, for example:
+# Environment=CTX=16384
+# Environment=RAM_GB=8
+# Environment=PORT=8000
+ExecStart=/usr/bin/sh /usr/share/doc/confluente/templates/local-coders/colibri-bonsai2-9b-ternary-q2-32k/serve.sh
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
