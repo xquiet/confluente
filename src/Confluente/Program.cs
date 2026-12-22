@@ -155,6 +155,7 @@ var quotaTracker = new QuotaTracker(ledgerDir, cfg.Gateway.SubscriptionQuotaLimi
     utilizationLimit: cfg.Gateway.SubscriptionUtilizationLimit);
 var sessions = new SessionTracker();
 var failureTracker = new FailureTracker(cfg.Gateway.ProviderFailureLimit, cfg.Gateway.ProviderQuarantineSeconds);
+var localProbe = new LocalUpstreamProbe();
 // Only subscription-eligible models can burn subscription quota, so the soft
 // filter only ever tests these. Fixed at startup with the rest of the registry.
 var subscriptionModelIds = cfg.Models.Where(m => m.Subscription).Select(m => m.Id).ToList();
@@ -246,7 +247,7 @@ app.MapGet("/v1/models", (HttpContext ctx) =>
 // Operational snapshot: what this instance has served and what went wrong.
 // Authenticated like /v1/messages, never open like /healthz — these numbers
 // are the instance's spend and a fingerprint of its configuration.
-app.MapGet("/stats", (HttpContext ctx) =>
+app.MapGet("/stats", async (HttpContext ctx) =>
 {
     var authReason = RequireAuth(ctx, cfg);
     if (authReason != null)
@@ -311,6 +312,10 @@ app.MapGet("/stats", (HttpContext ctx) =>
         // a missing seed.
         ["local"] = cfg.Providers.TryGetValue(m.Provider, out var pl) && pl.Auth == "none"
     }).ToList();
+    // Local upstreams: whether each auth:none server (Colibri, Ollama) is
+    // answering right now. Cached 30s inside the probe, so dashboard polling
+    // cannot hammer the local servers.
+    snapshot["local_upstreams"] = await localProbe.SnapshotAsync(cfg, http, now, ctx.RequestAborted);
     return Results.Json(snapshot);
 });
 

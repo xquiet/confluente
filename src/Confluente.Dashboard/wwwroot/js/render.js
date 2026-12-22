@@ -141,6 +141,13 @@ function drawAlerts(live) {
   const sub = stats.subscription || {};
   for (const m of sub.exhausted || []) add('warning', `Quota exhausted: ${m}`);
 
+  // Local model servers (auth: none providers — Colibri, Ollama). Unreachable
+  // means requests naming their models die, while auto quietly routes around
+  // them; a warning, not critical, because the gateway itself still works.
+  for (const u of stats.local_upstreams || []) {
+    if (u && u.reachable === false) add('warning', `Local model server down: ${u.provider} (${u.api_base})`);
+  }
+
   if (stats.process && stats.process.incident_write_failures > 0) {
     add('critical', `${stats.process.incident_write_failures} incident writes failed — check disk`);
   }
