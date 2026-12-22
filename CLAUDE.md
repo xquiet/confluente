@@ -83,3 +83,7 @@ Most new providers are config-only: one block in `providers.yaml` plus model ent
 - **Observability.** `/stats` and the dashboard are the surfaces for "how is it doing". `Metrics.cs` holds the process counters plus `ReplayWindow`, the bounded ledger/incident replay both the endpoint and the dashboard use — never write a second copy of that walk. Counters hang off `Ledger.OnAppend` rather than a call at each write site, so a new write path cannot go uncounted. `plans/observability.md` records the design decisions and what shipped.
 - **Packaging.** `confluente.spec` (RPM) and the files in `packaging/` cover it; `packaging/README.md` has the build steps. Bumping YamlDotNet means updating the csproj `PackageReference`, the spec's `%global yamldotnet_ver` and the vendored `.nupkg` together.
 - **Docs to update.** A user-visible behavior change usually needs edits to `docs/` (reference and concepts pages) and often to `README.md`.
+
+## Organized mode: delegate edits
+
+This project runs in organized mode (`spec-organized-mode.md`): the session model plans and reviews, a local model writes the code. Delegate every file edit — creating, changing or deleting file content — to the `implementer` agent (`.claude/agents/implementer.md`); do not edit files directly with your own tools. Give it one file per instruction, the exact change, and the check to run. Review its diff afterwards. Exceptions, where editing directly is fine: this file and other `.claude/` configuration, fixes the implementer got wrong twice, and conflict resolution mid-rebase.
