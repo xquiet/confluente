@@ -20,6 +20,7 @@ PORT="${PORT:-8000}"
 }
 
 # COLI_VULKAN=1 turns the GPU on; without it a short request takes minutes.
-# A queued request gets no answer until its turn, so wait 60 s instead of 300.
+# Parallel agents queue up and a deep queue outwaits a short timeout: colibri
+# then answers 429 and the gateway benches the model. Keep the full 300 s.
 COLI_VULKAN="${COLI_VULKAN:-1}" exec coli serve --model "$MODEL_DIR" \
-    --ctx "$CTX" --ram "$RAM_GB" --port "$PORT" --queue-timeout 60
+    --ctx "$CTX" --ram "$RAM_GB" --port "$PORT" --queue-timeout "${QUEUE_TIMEOUT:-300}"
