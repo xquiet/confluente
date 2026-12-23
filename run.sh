@@ -1,4 +1,6 @@
 #!/bin/sh
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Start the Confluente gateway, or the dashboard with --dashboard.
 # Optional arg: config directory (default ./config).
 cd "$(dirname "$0")"
