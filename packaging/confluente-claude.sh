@@ -150,6 +150,40 @@ cc_warn_local() {
             printf '%s: warning: local model server %s (%s) is not answering — its models route nowhere\n' \
                 "$PROG" "$cc_p" "$cc_b" >&2
         done
+
+    # Both local servers up at once: on a small GPU they fight over its
+    # memory and both crawl. Offer to stop one — via its user unit when
+    # one is active, otherwise with a printed hint; never kill a process this
+    # script does not manage. Non-interactive sessions only get the warning.
+    cc_up="$(printf '%s' "$cc_stats" | tr -d ' \n' |
+        grep -o '"provider":"[^"]*","api_base":"[^"]*","reachable":true' |
+        sed 's/"provider":"\([^"]*\)".*/\1/')"
+    if printf '%s\n' "$cc_up" | grep -qx colibri && printf '%s\n' "$cc_up" | grep -qx ollama; then
+        printf '%s: warning: colibri and ollama are both running — they compete for the GPU and both slow down\n' "$PROG" >&2
+        if [ -t 0 ]; then
+            printf 'Keep which one? [c]olibri / [o]llama / [RET] both, continue anyway: ' >&2
+            read -r cc_keep
+            case $cc_keep in
+                c|C) cc_stop_local ollama 'ollama-coder.service ollama.service' 'systemctl --user stop ollama (or stop the ollama process)' ;;
+                o|O) cc_stop_local colibri 'colibri-qwen3-coder.service colibri-bonsai2.service' "pkill -f 'coli serve'" ;;
+            esac
+        fi
+    fi
+    return 0
+}
+
+# Stop the OTHER local server after the choice above: by its user unit when
+# one of the named units is active, else print the manual hint and go on.
+cc_stop_local() {
+    if command -v systemctl >/dev/null 2>&1; then
+        for cc_u in $2; do
+            if systemctl --user is-active --quiet "$cc_u" 2>/dev/null; then
+                printf '%s: stopping %s\n' "$PROG" "$cc_u" >&2
+                systemctl --user stop "$cc_u" && return 0
+            fi
+        done
+    fi
+    printf '%s: no user unit for %s is active — stop it yourself: %s\n' "$PROG" "$1" "$3" >&2
     return 0
 }
 
