@@ -147,6 +147,12 @@ function drawAlerts(live) {
   for (const u of stats.local_upstreams || []) {
     if (u && u.reachable === false) add('warning', `Local model server down: ${u.provider} (${u.api_base})`);
   }
+  // Two local servers at once fight over the GPU and both crawl; the launcher
+  // offers to stop one, the dashboard can only point at it.
+  const localUp = (stats.local_upstreams || []).filter((u) => u && u.reachable === true);
+  if (localUp.length > 1) {
+    add('warning', `${localUp.map((u) => u.provider).join(' and ')} are both running — they compete for the GPU`);
+  }
 
   if (stats.process && stats.process.incident_write_failures > 0) {
     add('critical', `${stats.process.incident_write_failures} incident writes failed — check disk`);

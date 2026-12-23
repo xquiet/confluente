@@ -85,7 +85,12 @@ public sealed class LocalUpstreamProbe
 
                 try
                 {
-                    using var response = await http.GetAsync($"{apiBase}/v1/models", cts.Token);
+                    // Connection: close — a kept-alive socket left idle makes
+                    // Colibri's Python server log a TimeoutError a few seconds
+                    // after every probe, one spurious line per cycle.
+                    using var req = new HttpRequestMessage(HttpMethod.Get, $"{apiBase}/v1/models");
+                    req.Headers.ConnectionClose = true;
+                    using var response = await http.SendAsync(req, cts.Token);
                     return new Dictionary<string, object?>
                     {
                         ["provider"] = provider,
