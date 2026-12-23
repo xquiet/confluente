@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
 # Confluente — Claude Code gateway wrappers (see README "Claude Code wrappers").
 #
 # Source this from ~/.bashrc (packaged installs ship a standalone launcher,

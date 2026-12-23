@@ -591,5 +591,6 @@ function drawFooter(report, live, data) {
   }
   bits.push(`dashboard ${data.dashboard_version || 'dev'}`);
   if (data.read_only) bits.push('read-only');
+  bits.push('© 2026 Matteo Pasotti <me@matteopasotti.it>');
   $('footer-text').textContent = bits.join(' · ');
 }
