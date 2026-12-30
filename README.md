@@ -13,6 +13,8 @@ Providers: DeepSeek, Z.ai (GLM), Kimi, Qwen, Anthropic through your own Claude
 subscription, and local models served by Ollama or Colibri.
 Spec: [`spec.md`](spec.md).
 
+Documentation: **<https://confluente.it/>** (also in [`docs/`](docs/)).
+
 The agent does everything else (agent loop, tools, context management); the
 gateway only emulates the Anthropic Messages API and routes. One session can
 also split its work between a strong model that plans and a local model that
