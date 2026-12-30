@@ -310,7 +310,12 @@ app.MapGet("/stats", async (HttpContext ctx) =>
         ["auto_eligible"] = m.AutoEligible,
         // Local models cost nothing to run; a price of zero here is real, not
         // a missing seed.
-        ["local"] = cfg.Providers.TryGetValue(m.Provider, out var pl) && pl.Auth == "none"
+        ["local"] = cfg.Providers.TryGetValue(m.Provider, out var pl) && pl.Auth == "none",
+        // Key STATUS only — state plus the file/env name, never material.
+        // Read per poll like the per-request resolution, so adding a key
+        // shows up on the next dashboard refresh with no restart.
+        ["key_state"] = cfg.Providers.TryGetValue(m.Provider, out var pk) ? Keys.Status(pk, m, configDir).State : "missing",
+        ["key_source"] = cfg.Providers.TryGetValue(m.Provider, out var ps) ? Keys.Status(ps, m, configDir).Source : "provider not configured"
     }).ToList();
     // Local upstreams: whether each auth:none server (Colibri, Ollama) is
     // answering right now. Cached 30s inside the probe, so dashboard polling

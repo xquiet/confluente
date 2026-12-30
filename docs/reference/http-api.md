@@ -120,7 +120,9 @@ them would double-count it.
               "max_concurrent_requests": 8, "incidents_enabled": true},
   "models": [{"id": "deepseek-flash", "provider": "deepseek", "wire": "anthropic",
               "context": 1000000, "caps": ["tool-use:basic"], "quality": 10.0,
-              "subscription": false, "auto_eligible": true, "local": false}]
+              "subscription": false, "auto_eligible": true, "local": false,
+              "key_state": "ok",
+              "key_source": "key_file '~/.secrets/deepseek.key'"}]
 }
 ```
 
@@ -129,6 +131,13 @@ Notes on reading it:
 - **`quarantine`, `subscription` and `models` are live process state.** Nothing
   on disk can reconstruct them, which is the reason this endpoint exists at all
   rather than leaving everything to `jq` over the ledger.
+- **`key_state` and `key_source` report key status, never key material.**
+  `key_state` says whether the provider key for that model resolves right now:
+  `ok`, `missing`, `not_needed` (`auth: none`), `passthrough` (client OAuth, no
+  fallback key) or `passthrough_fallback` (client OAuth with a resolvable
+  fallback key). `key_source` says where the key was looked for — the
+  `key_file` path or `key_env` variable name, exactly as the gateway's own
+  error diagnostics name it. Never a value.
 - **`by_hour` is a continuous axis**, including buckets with no rows.
   `bucket_seconds` widens with the window (1 hour → 6 hours → 1 day), so a
   long window does not produce thousands of entries.

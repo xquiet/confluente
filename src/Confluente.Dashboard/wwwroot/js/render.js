@@ -154,6 +154,15 @@ function drawAlerts(live) {
     add('warning', `${localUp.map((u) => u.provider).join(' and ')} are both running — they compete for the GPU`);
   }
 
+  // A registered model whose provider key does not resolve routes nowhere:
+  // auto skips it silently, a pin answers 529. Status only — the gateway
+  // never reports material, just where the key was looked for.
+  const noKey = (stats.models || []).filter((m) => m && m.key_state === 'missing');
+  if (noKey.length) {
+    const provs = [...new Set(noKey.map((m) => m.provider))];
+    add('warning', `Provider key missing: ${provs.join(', ')} — run confluente-key`);
+  }
+
   if (stats.process && stats.process.incident_write_failures > 0) {
     add('critical', `${stats.process.incident_write_failures} incident writes failed — check disk`);
   }
@@ -565,6 +574,7 @@ function drawRegistry(live) {
     if (m.subscription) tags.push('subscription');
     if (!m.auto_eligible) tags.push('not in auto');
     if (benched) tags.push('benched');
+    if (m.key_state === 'missing') tags.push('no key');
     if (tags.length) {
       const tag = document.createElement('span');
       tag.textContent = `· ${tags.join(' · ')}`;
@@ -572,7 +582,8 @@ function drawRegistry(live) {
     }
 
     chip.title = `${m.id} — ${m.provider} (${m.wire || '?'} wire), ` +
-      `${fmt.count(m.context)} token context, caps: ${(m.caps || []).join(', ') || 'none'}`;
+      `${fmt.count(m.context)} token context, caps: ${(m.caps || []).join(', ') || 'none'}` +
+      (m.key_state === 'missing' ? ` — key missing (${m.key_source || 'no key source configured'})` : '');
     host.appendChild(chip);
   }
 }

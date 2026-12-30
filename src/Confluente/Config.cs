@@ -605,6 +605,30 @@ public static class Keys
     }
 
     /// <summary>
+    /// Key status for observability surfaces (<c>/stats</c>, the dashboard).
+    /// Never returns key material: only a state and the same source
+    /// description <see cref="Get"/> produces, which names the file or
+    /// variable, never the value.
+    /// </summary>
+    /// <param name="p">The provider definition.</param>
+    /// <param name="m">The model whose key would resolve, or null for the provider alone.</param>
+    /// <param name="configDir">Config directory, for relative path resolution.</param>
+    /// <returns>
+    /// State is one of <c>ok</c> (a key resolves), <c>missing</c> (a key is
+    /// required and does not resolve), <c>not_needed</c> (<c>auth: none</c>),
+    /// <c>passthrough</c> (client OAuth, no fallback key present) or
+    /// <c>passthrough_fallback</c> (client OAuth with a resolvable fallback).
+    /// </returns>
+    public static (string State, string Source) Status(ProviderDef p, ModelDef? m, string configDir)
+    {
+        if (p.Auth == "none") return ("not_needed", "auth: none");
+        var (key, source) = Get(p, m, configDir);
+        if (p.Auth == "passthrough")
+            return (key.Length > 0 ? "passthrough_fallback" : "passthrough", source);
+        return (key.Length > 0 ? "ok" : "missing", source);
+    }
+
+    /// <summary>
     /// Expands a leading <c>~</c> to the user's home directory and resolves a
     /// relative path against <paramref name="configDir"/>.
     /// </summary>

@@ -125,4 +125,55 @@ public class KeysTests
         Assert.Equal("", key);
         Assert.Contains("unset", source);
     }
+
+    [Fact]
+    public void Status_AuthNone_IsNotNeeded()
+    {
+        var p = new ProviderDef { Auth = "none" };
+        var (state, _) = Keys.Status(p, null, "/tmp/cfg");
+        Assert.Equal("not_needed", state);
+    }
+
+    [Fact]
+    public void Status_MissingKeyFile_IsMissing()
+    {
+        var dir = TempDir();
+        var p = new ProviderDef { KeyFile = Path.Combine(dir, "absent.key") };
+        var (state, source) = Keys.Status(p, null, dir);
+        Assert.Equal("missing", state);
+        Assert.Contains("absent.key", source);
+    }
+
+    [Fact]
+    public void Status_PresentKeyFile_IsOk_AndNeverLeaksMaterial()
+    {
+        var dir = TempDir();
+        var file = Path.Combine(dir, "prov.key");
+        File.WriteAllText(file, "sk-super-secret-42");
+        var p = new ProviderDef { KeyFile = file };
+        var (state, source) = Keys.Status(p, null, dir);
+        Assert.Equal("ok", state);
+        Assert.DoesNotContain("sk-super-secret-42", state);
+        Assert.DoesNotContain("sk-super-secret-42", source);
+    }
+
+    [Fact]
+    public void Status_Passthrough_NoFallback()
+    {
+        Environment.SetEnvironmentVariable("CONFLUENTE_TEST_NO_SUCH_VAR_XYZ", null);
+        var p = new ProviderDef { Auth = "passthrough", KeyEnv = "CONFLUENTE_TEST_NO_SUCH_VAR_XYZ" };
+        var (state, _) = Keys.Status(p, null, "/tmp/cfg");
+        Assert.Equal("passthrough", state);
+    }
+
+    [Fact]
+    public void Status_Passthrough_WithFallbackKeyFile()
+    {
+        var dir = TempDir();
+        var file = Path.Combine(dir, "fallback.key");
+        File.WriteAllText(file, "k");
+        var p = new ProviderDef { Auth = "passthrough", KeyFile = file };
+        var (state, _) = Keys.Status(p, null, dir);
+        Assert.Equal("passthrough_fallback", state);
+    }
 }
