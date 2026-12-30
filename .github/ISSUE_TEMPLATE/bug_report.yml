@@ -1,0 +1,54 @@
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: Bug report
+description: Something the gateway or dashboard does wrong
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Never paste key material.** Keys, bearer tokens and the gateway
+        token must not appear in issues — the gateway itself only ever logs
+        SHA-256 fingerprints, and so should you. Redact `Authorization`
+        headers and `key_file` contents before posting.
+  - type: input
+    id: version
+    attributes:
+      label: Version
+      description: Output of `confluente --version`, or the commit hash.
+      placeholder: confluente 0.5.0
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client
+      description: Which coding agent was talking to the gateway.
+      placeholder: Claude Code 2.1.x / opencode 2.6.x / copilot CLI / curl
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: >
+        What you did, what the gateway answered, what you expected. Ledger
+        lines (`ledger/requests.jsonl`) and incident lines
+        (`ledger/incidents.jsonl`) for the failing request help a lot — they
+        contain no key material by design.
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Relevant configuration
+      description: >
+        The models.yaml / providers.yaml entries involved, with any
+        key_file paths left as-is (paths are fine, values are not).
+      render: yaml
+  - type: textarea
+    id: repro
+    attributes:
+      label: Reproduction
+      description: >
+        Ideally a curl against /v1/messages, or a mock-upstream recipe
+        (tools/mock-upstream.py) that shows it without any real key.
+      render: sh

@@ -1,0 +1,35 @@
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+name: Feature request
+description: Propose a change to the gateway, dashboard or packaging
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Routing uses exactly two drivers — **capabilities**, then **cost**.
+        A proposal that adds a third driver (latency, load balancing,
+        prompt-content heuristics) needs a spec change first; open the issue
+        anyway, but expect that conversation. See
+        [CONTRIBUTING.md](../../blob/master/CONTRIBUTING.md).
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What you cannot do today, or what costs too much effort.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed change
+      description: >
+        What should happen instead. For a new provider: most are config-only
+        (a providers.yaml block + models.yaml entries) — say which wire it
+        speaks (anthropic or openai) and link its API docs.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
