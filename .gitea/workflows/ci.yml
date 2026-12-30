@@ -1,0 +1,75 @@
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# Gitea Actions CI. Gitea reads .gitea/workflows and falls back to
+# .github/workflows only when this directory is absent — so this file also
+# keeps the GitHub workflow from double-running here. Same gates as the
+# GitHub one: build with warnings-as-errors, both test suites, SBOM
+# freshness, strict docs. Requires an act_runner with the docker backend
+# and network access (actions/* resolve to github.com by default).
+
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/dotnet/sdk:10.0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Restore
+        run: |
+          dotnet restore src/Confluente
+          dotnet restore src/Confluente.Dashboard
+          dotnet restore tests/Confluente.Tests
+          dotnet restore tests/Confluente.Dashboard.Tests
+
+      # Warnings are part of the contract: CS1591 guards the XML docs and
+      # NU1903 guards known-vulnerable dependencies.
+      - name: Build
+        run: |
+          dotnet build src/Confluente --no-restore -warnaserror
+          dotnet build src/Confluente.Dashboard --no-restore -warnaserror
+
+      - name: Gateway tests
+        run: dotnet test tests/Confluente.Tests --no-restore --logger "console;verbosity=normal"
+
+      - name: Dashboard tests
+        run: dotnet test tests/Confluente.Dashboard.Tests --no-restore --logger "console;verbosity=normal"
+
+  sbom-check:
+    runs-on: ubuntu-latest
+    container:
+      image: mcr.microsoft.com/dotnet/sdk:10.0
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CycloneDX tool
+        run: dotnet tool install --global CycloneDX
+
+      # The committed sbom/*.cdx.json must match what the tree produces.
+      - name: SBOM freshness
+        run: |
+          export PATH="$PATH:$HOME/.dotnet/tools"
+          tools/sbom.sh --check
+
+  docs:
+    runs-on: ubuntu-latest
+    container:
+      image: python:3.12-slim
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MkDocs
+        run: pip install mkdocs-material
+
+      # --strict fails on broken internal links.
+      - name: Build docs
+        run: mkdocs build --strict
