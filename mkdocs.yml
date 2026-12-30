@@ -8,7 +8,7 @@ site_description: >-
 site_author: Matteo Pasotti
 # Change this to your domain before the first publish; it is used for the
 # sitemap and canonical links.
-site_url: https://xquiet.github.io/confluente/
+site_url: https://confluente.it/
 # No repo_url: the source is not hosted on a public forge, and pointing at a
 # LAN host would only produce dead links for anyone reading the site. Add
 # repo_url/repo_name/edit_uri here if that changes.
@@ -50,7 +50,7 @@ theme:
       accent: deep orange
       toggle:
         icon: material/brightness-4
-        name: Switch to light mode
+        name: Switch to dark mode
 
 nav:
   - Home: index.md
