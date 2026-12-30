@@ -288,6 +288,20 @@
 # thinking enabled (explicit "disabled" → 400) and reject tool_choice
 # tool/any combined with thinking (400) — basic tier only. kimi-k3 accepts
 # forced tool_choice and thinking disabled.
+# kimi-k3.1-pro live-probed on the anthropic leg 2026-12-30: thinking is on
+# by default but an explicit disabled is respected (no thinking block, 200) —
+# flexible, unlike the k2.x line. 1M context. cache_hit_in seeded at 10% of
+# input until `prices update` fetches the real figure via or_slug.
+- id: kimi-k3.1-pro
+  provider: kimi
+  or_slug: moonshotai/kimi-k3.1-pro
+  context: 1000000
+  caps: [tool-use:reliable, vision, thinking, coding]
+  prices:
+    cost_in: 0.30
+    cost_out: 8.00
+    cache_hit_in: 0.03
+
 - id: kimi-k2.7-code
   provider: kimi
   context: 256000
