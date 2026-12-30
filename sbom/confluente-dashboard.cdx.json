@@ -2,11 +2,11 @@
   "bomFormat": "CycloneDX",
   "components": [
     {
-      "bom-ref": "Confluente@0.4.0",
+      "bom-ref": "Confluente@0.5.0",
       "name": "Confluente",
       "scope": "required",
       "type": "library",
-      "version": "0.4.0"
+      "version": "0.5.0"
     },
     {
       "authors": [
@@ -124,7 +124,7 @@
     {
       "dependsOn": [
         "pkg:nuget/YamlDotNet@16.1.3",
-        "Confluente@0.4.0"
+        "Confluente@0.5.0"
       ],
       "ref": "confluente-dashboard@0.1.0"
     },
@@ -132,7 +132,7 @@
       "dependsOn": [
         "pkg:nuget/YamlDotNet@16.1.3"
       ],
-      "ref": "Confluente@0.4.0"
+      "ref": "Confluente@0.5.0"
     },
     {
       "dependsOn": [],
@@ -172,7 +172,7 @@
       ]
     }
   },
-  "serialNumber": "urn:uuid:785dce5f-74f0-5e56-3c31-7175ee15bb10",
+  "serialNumber": "urn:uuid:0ac63c91-580c-48b8-2f7a-0433e63f150a",
   "specVersion": "1.7",
   "version": 1
 }
