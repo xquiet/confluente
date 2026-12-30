@@ -37,6 +37,7 @@ edits cost nothing.
 ```sh
 ./claude-code.sh                 # a Claude Code session, organized
 ./claude-code.sh --continue      # resume the last one
+./copilot.sh                     # the same pair in the GitHub Copilot CLI
 ```
 
 The script picks the coder (Colibri first, Ollama fallback), refuses to start
@@ -44,3 +45,9 @@ with neither available, and prints which pair it chose. The ledger
 (`confluente-dashboard`, or `~/.config/confluente/ledger/requests.jsonl`)
 shows every request split by model, so the organizer/coder cost split is
 visible per session.
+
+`copilot.sh` needs the Copilot CLI (`npm install -g @github/copilot`) and a
+GitHub account with a Copilot plan. It registers both models through the
+gateway in a temporary providers file (removed on exit) and writes two
+custom agents under `~/.copilot/agents/` — `confluente-organizer`, which the
+session starts on, and `confluente-implementer`, pinned to the local coder.
