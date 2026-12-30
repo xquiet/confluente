@@ -12,6 +12,8 @@ as `confluente.spec`; the helper files it installs live here.
 |---|---|---|
 | `confluente.sh` | `/usr/bin/confluente` | `confluente` |
 | `confluente-claude.sh` | `/usr/bin/confluente-claude` | `confluente` |
+| `confluente-copilot.sh` | `/usr/bin/confluente-copilot` | `confluente` |
+| `confluente-key.sh` | `/usr/bin/confluente-key` | `confluente` |
 | `confluente.service` | `/usr/lib/systemd/user/confluente.service` | `confluente` |
 | `confluente-dashboard.sh` | `/usr/bin/confluente-dashboard` | `confluente-dashboard` |
 | `confluente-dashboard.service` | `/usr/lib/systemd/user/confluente-dashboard.service` | `confluente-dashboard` |

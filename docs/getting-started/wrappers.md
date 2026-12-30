@@ -1,9 +1,10 @@
-# Claude Code wrappers
+# Client wrappers
 
-Two ways to launch Claude Code already pointed at the gateway:
+Ways to launch a coding agent already pointed at the gateway:
 
-- **`confluente-claude`** — a standalone command shipped by the RPM. Nothing to
-  source, nothing leaks into your shell.
+- **`confluente-claude`** — Claude Code; a standalone command shipped by the
+  RPM. Nothing to source, nothing leaks into your shell.
+- **`confluente-copilot`** — the GitHub Copilot CLI, same pattern.
 - **`tools/ccgw.sh`** — shell functions for a checkout of this repository,
   sourced from `~/.bashrc`.
 
@@ -30,6 +31,41 @@ model without restarting.
 When the gateway is not answering, the launcher offers to bring one up: it
 starts the `confluente.service` user unit if systemd provides it, otherwise it
 starts a temporary gateway itself and stops it again when the session ends.
+
+## The Copilot launcher
+
+`confluente-copilot` (see `confluente-copilot(1)`) does the same for the
+GitHub Copilot CLI (the npm package `@github/copilot` — not the deprecated
+`gh copilot` extension). Copilot speaks the Anthropic Messages API natively
+for custom providers, so no translation is involved: the launcher writes a
+temporary providers file holding the gateway address and token, points
+`COPILOT_PROVIDERS_CONFIG` at it, and removes it when the session ends. Your
+own `~/.copilot/providers.json` is never touched.
+
+```sh
+confluente-copilot                 # auto — two-driver routing
+confluente-copilot kimi-k3        # pin a model
+confluente-copilot -p "explain"   # one prompt, auto routing
+```
+
+A GitHub account with a Copilot plan is still required to start the CLI; the
+gateway only replaces which backend serves the model.
+
+## Adding keys
+
+`confluente-key` (see `confluente-key(1)`) is the quickest way to add the
+provider keys the gateway routes with:
+
+```sh
+confluente-key list      # what is configured, what is missing
+confluente-key kimi      # paste the key — input hidden, 0600 file
+confluente-key token     # generate the gateway token
+```
+
+The key lands in the `key_file` path the provider's own configuration names;
+`providers.yaml` is never edited and the key is never a command-line
+argument. Key files are re-read per request, so a new key works immediately;
+the gateway token is read at startup, so `token` tells you to restart.
 
 ## The repo wrappers
 
