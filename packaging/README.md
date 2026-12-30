@@ -5,8 +5,9 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Packaging
 
-RPM packaging. The spec lives at the repository root
-as `confluente.spec`; the helper files it installs live here.
+RPM packaging. The spec (`confluente.spec`) is maintained **outside the
+repository** — it is gitignored and never pushed; the packager keeps it at
+the repository root locally. The helper files it installs live here.
 
 | File | Installed as | Package |
 |---|---|---|

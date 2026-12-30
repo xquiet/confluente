@@ -80,8 +80,9 @@ Most new providers are config-only: one block in `providers.yaml` plus model ent
   `// SPDX-FileCopyrightText: <year> <name> <email>` / `// SPDX-License-Identifier: AGPL-3.0-or-later`.
 - **Commits.** Use `type: short imperative summary`, where type is one of `feat|fix|build|config|docs|test|refactor`.
 - **Version.** `<Version>` in `src/Confluente/Confluente.csproj` is the single source of truth for the gateway, and for the RPM (`confluente.spec` must be bumped to match). The dashboard carries its own `<Version>` in its csproj and moves independently; the spec does not force `%{version}` onto it. Releases are tagged `vX.Y.Z` on master.
+  `confluente.spec` is **local-only**: gitignored, never committed or pushed (history was rewritten to drop it). It lives at the repo root on this machine, with a backup in `~/confluente-local-only/`.
 - **Observability.** `/stats` and the dashboard are the surfaces for "how is it doing". `Metrics.cs` holds the process counters plus `ReplayWindow`, the bounded ledger/incident replay both the endpoint and the dashboard use — never write a second copy of that walk. Counters hang off `Ledger.OnAppend` rather than a call at each write site, so a new write path cannot go uncounted. `plans/observability.md` records the design decisions and what shipped.
-- **Packaging.** `confluente.spec` (RPM) and the files in `packaging/` cover it; `packaging/README.md` has the build steps. Bumping YamlDotNet means updating the csproj `PackageReference`, the spec's `%global yamldotnet_ver` and the vendored `.nupkg` together.
+- **Packaging.** `confluente.spec` (RPM, local-only — see Version above) and the files in `packaging/` cover it; `packaging/README.md` has the build steps. Bumping YamlDotNet means updating the csproj `PackageReference`, the spec's `%global yamldotnet_ver` and the vendored `.nupkg` together.
 - **Docs to update.** A user-visible behavior change usually needs edits to `docs/` (reference and concepts pages) and often to `README.md`.
 
 ## Organized mode: delegate edits
