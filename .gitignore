@@ -17,3 +17,6 @@ config/ledger/requests-*.jsonl
 
 # MkDocs build output
 site/
+
+# Mageia RPM spec: stays local-only, never pushed (see packaging/README.md)
+/confluente.spec
