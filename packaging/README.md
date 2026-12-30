@@ -40,10 +40,10 @@ git archive --prefix=confluente-$V/ \
     -o ~/rpmbuild/SOURCES/confluente-$V.tar.gz HEAD
 
 # 2. Vendored dependency — from the local NuGet cache, or downloaded
-cp ~/.nuget/packages/yamldotnet/16.1.3/yamldotnet.16.1.3.nupkg ~/rpmbuild/SOURCES/
+cp ~/.nuget/packages/yamldotnet/18.1.2/yamldotnet.18.1.2.nupkg ~/rpmbuild/SOURCES/
 # or:
-# curl -L https://www.nuget.org/api/v2/package/YamlDotNet/16.1.3 \
-#      -o ~/rpmbuild/SOURCES/yamldotnet.16.1.3.nupkg
+# curl -L https://www.nuget.org/api/v2/package/YamlDotNet/18.1.2 \
+#      -o ~/rpmbuild/SOURCES/yamldotnet.18.1.2.nupkg
 
 # 3. SRPM, then the binary packages
 cp confluente.spec ~/rpmbuild/SPECS/

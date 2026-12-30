@@ -1,0 +1,82 @@
+# SPDX-FileCopyrightText: 2026 Matteo Pasotti <me@matteopasotti.it>
+# SPDX-License-Identifier: AGPL-3.0-or-later
+#
+# CI: build both projects, run both test suites, keep the SBOMs honest and
+# the docs buildable. No packaging here — the RPM is built in a Mageia iurt
+# chroot, which Actions cannot provide; this workflow guards the code.
+
+name: ci
+
+on:
+  push:
+    branches: [master]
+  pull_request:
+    branches: [master]
+
+permissions:
+  contents: read
+
+jobs:
+  build-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Restore
+        run: |
+          dotnet restore src/Confluente
+          dotnet restore src/Confluente.Dashboard
+          dotnet restore tests/Confluente.Tests
+          dotnet restore tests/Confluente.Dashboard.Tests
+
+      # Warnings are part of the contract here: CS1591 guards the XML docs
+      # and NU1903 guards known-vulnerable dependencies.
+      - name: Build
+        run: |
+          dotnet build src/Confluente --no-restore -warnaserror
+          dotnet build src/Confluente.Dashboard --no-restore -warnaserror
+
+      - name: Gateway tests
+        run: dotnet test tests/Confluente.Tests --no-restore --logger "console;verbosity=normal"
+
+      - name: Dashboard tests
+        run: dotnet test tests/Confluente.Dashboard.Tests --no-restore --logger "console;verbosity=normal"
+
+  sbom-check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up .NET 10
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+
+      - name: Install CycloneDX tool
+        run: dotnet tool install --global CycloneDX
+
+      # Fails when a dependency or vendored asset changed without its SBOM:
+      # the committed sbom/*.cdx.json must match what the tree produces.
+      - name: SBOM freshness
+        run: tools/sbom.sh --check
+
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install MkDocs
+        run: pip install mkdocs-material
+
+      # --strict fails on broken internal links, the gate CLAUDE.md names.
+      - name: Build docs
+        run: mkdocs build --strict

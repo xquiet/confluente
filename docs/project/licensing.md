@@ -35,7 +35,7 @@ AGPL version if the FSF publishes one, without needing anyone's permission.
 
 | Component | License | Notes |
 |---|---|---|
-| YamlDotNet 16.1.3 | MIT | NuGet dependency; permissive, AGPL-compatible |
+| YamlDotNet 18.1.2 | MIT | NuGet dependency; permissive, AGPL-compatible |
 | .NET / ASP.NET Core | MIT | Platform, not redistributed by this project |
 
 Neither imposes obligations that conflict with the AGPL.
