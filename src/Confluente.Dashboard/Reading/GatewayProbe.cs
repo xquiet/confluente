@@ -24,7 +24,7 @@ public sealed class GatewayProbe
     private readonly string _baseUrl;
     private readonly string _token;
     private readonly object _lock = new();
-    private JsonDocument? _last;
+    private JsonElement? _last;
     private DateTime _lastOk;
 
     /// <summary>
@@ -57,10 +57,11 @@ public sealed class GatewayProbe
     public DateTime? LastSeen => _lastOk == default ? null : _lastOk;
 
     /// <summary>
-    /// The last good <c>/stats</c> payload, or null. Callers must not mutate
-    /// it; it is shared with every other reader.
+    /// The last good <c>/stats</c> payload, or null. A detached
+    /// <see cref="JsonElement"/>, valid forever however many polls have
+    /// replaced it since.
     /// </summary>
-    public JsonDocument? Snapshot
+    public JsonElement? Snapshot
     {
         get { lock (_lock) return _last; }
     }
@@ -101,10 +102,16 @@ public sealed class GatewayProbe
                 return;
             }
             var body = await res.Content.ReadAsStringAsync(cts.Token);
-            var doc = JsonDocument.Parse(body);
-            JsonDocument? old;
-            lock (_lock) { old = _last; _last = doc; }
-            old?.Dispose();
+            // Cloned to a detached element and the document disposed here,
+            // before any reader can see it. Handing out the JsonDocument and
+            // disposing it on the next good poll raced requests still
+            // serializing the old snapshot: element reads over the disposed
+            // document's pooled buffer throw ArgumentOutOfRangeException,
+            // seen live after ~3h of SSE traffic.
+            JsonElement parsed;
+            using (var doc = JsonDocument.Parse(body))
+                parsed = doc.RootElement.Clone();
+            lock (_lock) _last = parsed;
             _lastOk = DateTime.UtcNow;
             Reachable = true;
             Error = null;

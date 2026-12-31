@@ -289,7 +289,6 @@ app.MapGet("/api/stream", async (HttpContext ctx) =>
 
 Dictionary<string, object?> Live()
 {
-    var snapshot = probe.Snapshot;
     return new Dictionary<string, object?>
     {
         ["configured"] = probe.Configured,
@@ -298,8 +297,10 @@ Dictionary<string, object?> Live()
         ["last_seen"] = probe.LastSeen?.ToString("o"),
         ["gateway_url"] = gatewayUrl,
         // Passed through verbatim: /stats is the gateway's own schema and
-        // re-shaping it here would be a second place to keep in step.
-        ["stats"] = snapshot?.RootElement.Clone()
+        // re-shaping it here would be a second place to keep in step. The
+        // probe hands out a detached JsonElement, safe to serialize at any
+        // later time.
+        ["stats"] = probe.Snapshot
     };
 }
 
